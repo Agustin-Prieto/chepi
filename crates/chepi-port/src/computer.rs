@@ -16,8 +16,9 @@ pub struct ComputerError {
 
 /// Where tools execute: a local directory, a container, or a remote devbox.
 /// Tools never execute directly; they go through this port. The computer is
-/// the real security boundary.
-pub trait Computer {
+/// the real security boundary. The agent loop shares the computer across
+/// tasks, so implementations must be `Send + Sync`.
+pub trait Computer: Send + Sync {
     /// Run a command with its arguments.
     fn exec(&self, command: &[String]) -> Result<ExecOutcome, ComputerError>;
     /// Read a text file from the computer's workspace.

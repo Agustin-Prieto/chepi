@@ -142,8 +142,8 @@ chepi/
 │   │                     limits, workflows. No tokio, no IO.
 │   ├── chepi-port/       traits: Provider, AgentRuntime, Computer, Ingress,
 │   │                     ToolSource. Plus fakes for tests.
-│   ├── chepi-runtime/    the own harness: agent loop, tool registry,
-│   │                     permission engine, context/compaction, streaming.
+│   ├── chepi-runtime/    bindings over strands: engine, permissions,
+│   │                     providers, tools, session, stream mapping.
 │   ├── chepi-provider/   provider clients: openai-compat (OpenRouter, Nan),
 │   │                     anthropic, google. Implement Provider.
 │   ├── chepi-computer/   local (v1), container (v3), ssh/devbox (v3).
@@ -196,32 +196,52 @@ conversation context.
 
 ---
 
-## 6. The chepi runtime (own harness)
+## 6. The chepi runtime (bindings over Strands)
+
+Decision (post-spike): the own-harness plan was replaced by **bindings over
+[`strands`]** (Strands Agents Rust SDK, Apache-2.0, developer preview 0.1).
+Strands runs in-process and owns the agent loop, tools, hooks, interventions,
+sessions and streaming; chepi-runtime maps our domain onto it instead of
+reimplementing it. Spike proof on branch `spike/strands-runtime`: HITL maps
+to Question/Decision with a paused loop, a hand-written `Model` covers any
+provider Strands does not ship, and OpenRouter goes through the `openai`
+feature's `base_url` seam.
 
 ```
 chepi-runtime/
-├── loop.rs          prompt assembly → Provider::stream → parse tool calls →
-│                    execute tools → repeat. Iteration cap, cancellation,
-│                    classified errors (provider / tool / limit).
-├── tools/           pluggable registry: { JSON schema, default permission,
-│                    execute(Computer, args) }.
-├── permissions.rs   per-bot, per-tool policy: auto | ask | deny.
-│                    "ask" suspends the loop, emits Question to the timeline,
-│                    waits for Decision (SSE/UI).
-├── context.rs       session history, compaction (summarize when over the
-│                    model's window budget), attachments, usage per call.
-└── stream.rs        deltas → SSE events for the UI.
+├── engine.rs      Bot → strands::Agent: system prompt from persona +
+│                    instructions, enabled tools, per-tool permission policy.
+├── permissions.rs  chepi auto|ask|deny → strands InterventionHandler:
+│                    auto → proceed, deny → deny, ask → HumanInTheLoop
+│                    confirm; the ask callback enqueues the chepi Question
+│                    and suspends until the Decision arrives (SSE → API).
+│                    "Always allow for this bot" maps to HITL trust.
+├── provider.rs    chepi provider connections → strands Model:
+│                    OpenRouter/OpenAI-compatible via the openai feature
+│                    (Chat Completions + base_url), Anthropic via its
+│                    feature, anything else (Nan, Google) as a small custom
+│                    Model impl (spike: ~30 lines).
+├── tools.rs       chepi tool registry → strands tools (#[tool]); every
+│                    tool executes through the Computer port, and each
+│                    auto-approved execution still goes to the audit log.
+├── session.rs     ChatSession/Work history → strands SessionManager over
+│                    our Storage (chepi-store); conversation/context
+│                    managers map to compaction.
+└── stream.rs      strands AgentStreamEvent → chepi SSE events
+                    (message.delta, tool.started, …).
 ```
 
-Design rules:
+Design rules, unchanged in intent:
 
-- The loop **never talks to a concrete LLM**: it asks
-  `Provider::stream(messages, tools) -> Stream<Delta>`.
-- Tools **never execute directly**: they go through `Computer`. The loop does
-  not know whether it is a local dir, a container or a devbox.
+- chepi **never talks to a concrete LLM**: a provider connection is a
+  `Model` impl; the agent loop is Strands'.
+- Tools **never execute directly**: they go through `Computer`. Strands'
+  sandbox seam is bound per bot to its computer; the loop does not know
+  whether it is a local dir, a container or a devbox.
 - Every auto-approved tool execution is written to the **audit log** (what,
-  on which computer, outcome). Non-negotiable for an agent that touches
-  email, files and credentials.
+  on which computer, outcome). Implemented as a Strands hook.
+- Dependency risk accepted: strands is 0.x and may break the API on minor
+  releases; pin the exact version and budget small migrations.
 
 ### Tool families
 
@@ -364,8 +384,8 @@ shell, extended by artboards `04`–`09`; `02`/`03` are kept as alternatives.
 | Step | Delivers | Runs on the DevBox at the end |
 | --- | --- | --- |
 | 1 | Workspace skeleton, core + ports + fakes, core tests | `cargo test` |
-| 2 | Runtime minimum: loop + FakeProvider + fs/exec tools over Computer::Local | deterministic tests, no LLM |
-| 3 | Real provider (OpenAI-compatible) + SSE streaming | first real conversation |
+| 2 | chepi-runtime bindings over strands: Bot → Agent, permissions → HITL Question/Decision, tools over Computer::Local, session seam | deterministic tests with strands::testing::MockModel, no LLM |
+| 3 | Provider connections (OpenRouter via openai feature, custom Model for the rest) + SSE streaming | first real conversation |
 | 4 | API + shell UI (`design/chepi-shell` 01): chat, create bot, timeline, model picker | chat in the browser |
 | 5 | Bot settings + routine scheduler + toggles | first unattended job |
 | 6 | Usage ledger + Activity + work transcript | v1 complete |
@@ -379,7 +399,7 @@ webhooks (v3) · voice, polished Library (v4).
 | Level | Tests | With |
 | --- | --- | --- |
 | Core unit | bus guards, limits, routines, workflows | pure, no IO |
-| Runtime integration | loop, permissions, compaction | FakeProvider + FakeComputer |
+| Runtime integration | bindings: permissions → Question/Decision, tool execution via Computer, session seam, stream mapping | strands::testing::MockModel + FakeComputer |
 | Provider contracts | each client against recorded fixtures | recorded JSON, no network |
 | End-to-end | API → core → runtime → SSE | daemon with all fakes |
 
