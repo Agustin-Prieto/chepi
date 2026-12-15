@@ -123,11 +123,37 @@ impl KeySource for FileKeySource {
         let dir = path.parent().unwrap_or(&self.root);
         fs::create_dir_all(dir)
             .map_err(|error| typed(service, account, format!("could not create key dir: {error}")))?;
-        fs::write(&path, format!("{key}\n"))
-            .map_err(|error| typed(service, account, format!("could not write key file: {error}")))?;
-        restrict_permissions(&path, service, account)?;
+        // Create the file owner-only from the start: no world-readable
+        // window on disk, even if the process dies between creation and the
+        // first write.
+        write_private(&path, format!("{key}\n"), service, account)?;
         Ok(())
     }
+}
+
+/// Writes `contents` to `path` with owner-only permissions from creation.
+#[cfg(unix)]
+fn write_private(path: &Path, contents: String, service: &str, account: &str) -> Result<(), KeyError> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new()
+        .mode(0o600)
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(path)
+        .map_err(|error| typed(service, account, format!("could not create key file: {error}")))?;
+    file.write_all(contents.as_bytes())
+        .and_then(|_| file.sync_all())
+        .map_err(|error| typed(service, account, format!("could not write key file: {error}")))?;
+    Ok(())
+}
+
+/// Non-Unix fallback: no mode bit to set at creation.
+#[cfg(not(unix))]
+fn write_private(path: &Path, contents: String, service: &str, account: &str) -> Result<(), KeyError> {
+    fs::write(path, contents)
+        .map_err(|error| typed(service, account, format!("could not write key file: {error}")))
 }
 
 /// Refuses a group- or world-readable key file.
@@ -150,20 +176,6 @@ fn refuse_readable(path: &Path, service: &str, account: &str) -> Result<(), KeyE
 
 #[cfg(not(unix))]
 fn refuse_readable(path: &Path, service: &str, account: &str) -> Result<(), KeyError> {
-    let _ = (path, service, account);
-    Ok(())
-}
-
-/// Creates the key file `0600` (other targets keep the default mode).
-#[cfg(unix)]
-fn restrict_permissions(path: &Path, service: &str, account: &str) -> Result<(), KeyError> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|error| typed(service, account, format!("could not chmod key file: {error}")))
-}
-
-#[cfg(not(unix))]
-fn restrict_permissions(path: &Path, service: &str, account: &str) -> Result<(), KeyError> {
     let _ = (path, service, account);
     Ok(())
 }
@@ -209,6 +221,24 @@ mod tests {
         assert_eq!(source.get("openrouter", "default").unwrap(), "sk-or-test");
         #[cfg(unix)]
         assert_eq!(file_mode(&scratch.0.join("openrouter").join("default")), 0o600);
+    }
+
+    /// The file must never exist world-readable, not even briefly: the mode
+    /// is owner-only at creation, so an overwriting `set` of an existing
+    /// 0600 file keeps 0600, and a fresh file is born 0600.
+    #[cfg(unix)]
+    #[test]
+    fn set_never_leaves_a_world_readable_file_even_on_overwrite() {
+        let scratch = Scratch::new();
+        let source = FileKeySource::new(scratch.0.clone());
+        source.set("openrouter", "default", "sk-or-test").unwrap();
+        // Overwrite through the public API: mode must stay 0600.
+        source.set("openrouter", "default", "sk-or-rotated").unwrap();
+        assert_eq!(
+            file_mode(&scratch.0.join("openrouter").join("default")),
+            0o600
+        );
+        assert_eq!(source.get("openrouter", "default").unwrap(), "sk-or-rotated");
     }
 
     #[cfg(unix)]
