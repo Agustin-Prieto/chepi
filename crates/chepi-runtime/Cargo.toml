@@ -4,3 +4,9 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+chepi-core = { path = "../chepi-core" }
+chepi-port = { path = "../chepi-port" }
+futures.workspace = true
+serde_json.workspace = true
+strands.workspace = true
+tokio.workspace = true

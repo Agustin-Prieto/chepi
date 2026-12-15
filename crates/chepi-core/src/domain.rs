@@ -15,6 +15,8 @@ pub struct Bot {
     pub name: String,
     /// Rail dot color (a CSS color string, presentation only).
     pub color: String,
+    /// What the bot is for; becomes part of its system prompt (≤ 8192 bytes).
+    pub instructions: String,
     /// Checked by the core guards; an off bot never runs anything.
     pub enabled: bool,
     pub brain: Option<Brain>,
@@ -164,6 +166,8 @@ pub struct Question {
     pub id: QuestionId,
     pub bot: BotId,
     pub work: Option<WorkId>,
+    /// The tool the question asks about.
+    pub tool: String,
     pub prompt: String,
     pub decision: Option<Decision>,
 }
@@ -222,6 +226,7 @@ mod tests {
             id: BotId::new(id),
             name: "Engineer".to_string(),
             color: "#7c5cff".to_string(),
+            instructions: String::new(),
             enabled,
             brain: None,
             runtime: RuntimeKind::Chepi,
