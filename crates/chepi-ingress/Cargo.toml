@@ -1,0 +1,6 @@
+[package]
+name = "chepi-ingress"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

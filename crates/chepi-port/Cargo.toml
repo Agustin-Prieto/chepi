@@ -1,0 +1,7 @@
+[package]
+name = "chepi-port"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+chepi-core = { path = "../chepi-core" }

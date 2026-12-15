@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/chepi-core",
+    "crates/chepi-port",
+    "crates/chepi-runtime",
+    "crates/chepi-provider",
+    "crates/chepi-computer",
+    "crates/chepi-relay",
+    "crates/chepi-store",
+    "crates/chepi-ingress",
+    "crates/chepi-daemon",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
