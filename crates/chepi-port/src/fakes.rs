@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 
 use chepi_core::domain::{ToolBinding, Work, WorkStatus};
 use chepi_core::ids::{BotId, WorkId};
@@ -90,19 +91,20 @@ impl AgentRuntime for FakeRuntime {
 }
 
 /// A computer over an in-memory filesystem: records every command, serves
-/// seeded files and accepts writes.
+/// seeded files and accepts writes. Thread-safe: the agent loop shares the
+/// computer across tasks.
 #[derive(Debug)]
 pub struct FakeComputer {
-    files: RefCell<HashMap<String, String>>,
-    commands: RefCell<Vec<Vec<String>>>,
+    files: Mutex<HashMap<String, String>>,
+    commands: Mutex<Vec<Vec<String>>>,
     exec_outcome: ExecOutcome,
 }
 
 impl FakeComputer {
     pub fn new() -> Self {
         Self {
-            files: RefCell::new(HashMap::new()),
-            commands: RefCell::new(Vec::new()),
+            files: Mutex::new(HashMap::new()),
+            commands: Mutex::new(Vec::new()),
             exec_outcome: ExecOutcome {
                 exit_code: 0,
                 stdout: String::new(),
@@ -113,12 +115,15 @@ impl FakeComputer {
 
     /// The commands that were run, in order, for test assertions.
     pub fn commands(&self) -> Vec<Vec<String>> {
-        self.commands.borrow().clone()
+        self.commands.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Seed the in-memory filesystem (test setup, not the port).
     pub fn seed_file(&mut self, path: impl Into<String>, contents: impl Into<String>) {
-        self.files.borrow_mut().insert(path.into(), contents.into());
+        self.files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path.into(), contents.into());
     }
 
     /// Override the outcome every `exec` returns (default: exit 0).
@@ -127,15 +132,25 @@ impl FakeComputer {
     }
 }
 
+impl Default for FakeComputer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Computer for FakeComputer {
     fn exec(&self, command: &[String]) -> Result<ExecOutcome, ComputerError> {
-        self.commands.borrow_mut().push(command.to_vec());
+        self.commands
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(command.to_vec());
         Ok(self.exec_outcome.clone())
     }
 
     fn read_file(&self, path: &str) -> Result<String, ComputerError> {
         self.files
-            .borrow()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(path)
             .cloned()
             .ok_or_else(|| ComputerError {
@@ -145,7 +160,8 @@ impl Computer for FakeComputer {
 
     fn write_file(&self, path: &str, contents: &str) -> Result<(), ComputerError> {
         self.files
-            .borrow_mut()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .insert(path.to_string(), contents.to_string());
         Ok(())
     }
