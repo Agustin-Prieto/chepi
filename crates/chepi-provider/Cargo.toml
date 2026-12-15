@@ -1,0 +1,6 @@
+[package]
+name = "chepi-provider"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

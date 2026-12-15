@@ -1,0 +1,6 @@
+[package]
+name = "chepi-relay"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
