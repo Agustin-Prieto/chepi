@@ -62,16 +62,16 @@ that is not passed in as a parameter.
 
 ## Tasks
 
-- [ ] T1 — S1, S2, S3 — Cargo workspace skeleton with the nine crates
-- [ ] T2 — S2, S6 — `chepi-core` domain types (ids, Bot, Caterva, Brain,
+- [x] T1 — S1, S2, S3 — Cargo workspace skeleton with the nine crates — 860fabf
+- [x] T2 — S2, S6 — `chepi-core` domain types (ids, Bot, Caterva, Brain,
   RuntimeKind, ComputerSpec, ToolBinding/PermissionPolicy, Trigger, Routine,
-  ChatSession, Work, Question/Decision, Usage, AuditEntry, BotStatus)
-- [ ] T3 — S4, S7 — bus guards with tests
-- [ ] T4 — S5, S7 — routine due/toggle logic with tests
-- [ ] T5 — S2, S3 — `chepi-port` traits (Provider, AgentRuntime, Computer,
-  Ingress, ToolSource) plus fakes for tests
-- [ ] T6 — S1, S7 — `cargo test --workspace` green and dependency-direction
-  check (core: no deps; port: core only)
+  ChatSession, Work, Question/Decision, Usage, AuditEntry, BotStatus) — 860fabf
+- [x] T3 — S4, S7 — bus guards with tests — 860fabf
+- [x] T4 — S5, S7 — routine due/toggle logic with tests — 860fabf
+- [x] T5 — S2, S3 — `chepi-port` traits (Provider, AgentRuntime, Computer,
+  Ingress, ToolSource) plus fakes for tests — 6aeb9c5
+- [x] T6 — S1, S7 — `cargo test --workspace` green and dependency-direction
+  check (core: no deps; port: core only) — 6aeb9c5
 
 ## Log
 
@@ -79,3 +79,13 @@ that is not passed in as a parameter.
 - L2 (decision): Rust toolchain installed with rustup (`stable`, 1.100.1,
   user-level in `~/.cargo`) because the devbox had neither cargo nor rustc.
 - L3 (decision): feature branch `feat/workspace-skeleton` off `main`.
+- L4 (evidence): worker `mxoqnexo-2-mgv1` implemented T1–T6; parent re-ran
+  `cargo test --workspace` → chepi-core 18 passed, chepi-port 6 passed, 0
+  failed, 0 warnings; `cargo tree -p chepi-core -e normal` shows no deps and
+  `cargo tree -p chepi-port -e normal` shows chepi-core only.
+- L5 (commit): 860fabf holds T1–T4 (workspace + chepi-core, 833 authored
+  lines — slice above the ~400-line target, recorded here), 6aeb9c5 holds T5
+  (chepi-port traits + fakes).
+- L6 (decision pending): guard boundary semantics are "deny when a
+  measurement has reached its limit" (`>=`); worker flags this for owner
+  confirmation.
