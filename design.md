@@ -45,6 +45,7 @@ between users, cloud microVM sandboxes.
 | Term | Meaning |
 | --- | --- |
 | **Bot** | A personal agent: persona + brain + runtime + computer + tools + routines + peers |
+| **Bot status** | `enabled`/off plus `running` (a work in progress now) — drives the rail dot and pulse |
 | **Caterva** | A group of bots: shared workspace, library, default peer graph |
 | **Brain** | provider connection + model + params for one bot |
 | **Runtime** | Who runs the agent loop. Default: chepi's own harness. Others are connections |
@@ -66,7 +67,7 @@ These are kept strictly separate; mixing them is the classic design error.
 
 ```
 Bot
- ├── persona        name, avatar/color, instructions
+ ├── persona        name, color, instructions (≤ 8192 bytes)
  ├── brain          provider connection + model + params
  ├── runtime        chepi (default) | delegated (gentle, opencode, claude, …)
  ├── computer       local dir | container | devbox SSH | none
@@ -83,6 +84,9 @@ Bot
   to an external runtime is a per-bot, opt-in connection.
 - **Computer (where tools run):** tools never execute directly; they always go
   through a `Computer` port. The computer is the real security boundary.
+- **Status (enabled / running):** a bot carries an `enabled` flag checked by
+  the core guards; `running` is derived (at least one work in progress),
+  never stored. Routines have their own on/off toggles, independent of it.
 
 A bot without a computer still works: it converses, reads its library, fetches
 the web (through chepi's own fetch, not the computer).
@@ -267,6 +271,10 @@ SQLite (WAL). Tables: `bots`, `catervas`, `connections`, `chats`, `messages`,
   the DB keeps pointers and index fields.
 - Library = real files under each bot's home (`~/.local/state/chepi/bots/<id>/`),
   surfaced as tools and in the UI.
+- `bots` carries `enabled` and `color`; `running` is derived from running
+  works, never stored.
+- Timeline rows record their origin (`chat` | `routine` | `work`), the work
+  transcript pointer, and the usage of the run that produced them.
 
 ---
 
@@ -298,12 +306,55 @@ Open questions to confirm at build time:
 
 ## 9. UI (web, from v1)
 
+Design source: `design/chepi-shell/` — `01-caterva-rail.html` is the chosen
+shell, extended by artboards `04`–`09`; `02`/`03` are kept as alternatives.
+
 - Static SPA (TypeScript + Svelte + Vite) served by the daemon at `/`;
   API under `/api/*`; SSE under `/api/events`.
 - Auth: single bearer token (config), suitable for personal/tailnet use.
-- Screens (v1): chat with timeline (streaming, tool-call cards, question
-  cards), bot list grouped by caterva, bot settings (persona, brain, tools,
-  routines with toggles), connections (providers), activity/usage.
+- Dark-first theme.
+- **Three headerless zones** — none of the three carries a top bar:
+  - **Left rail (264 px):** starts with a search box (bots, catervas, works)
+    and `⌘K`, then bots grouped by caterva with a `+` per caterva to create a
+    bot; each row shows a status dot (green = enabled, grey = off) and either
+    last activity or a violet pulse while a work runs; the active bot row has
+    a violet left bar. Footer: today's measured usage (`$0.42 today · 41
+    runs`) and links to Connections and Activity.
+  - **Main column:** the bot identity (`Engineer · provider · model ·
+    computer`) is the first line inside the scrolling timeline, not a bar;
+    then messages, expandable tool-call cards, permission question cards (loop
+    paused; Allow once / Always allow for this bot / Deny), and routine and
+    work results with an origin badge (`Routine · 08:00`), transcript link and
+    per-run usage. The composer carries the brain chip and send.
+  - **Right sidebar (300 px):** starts with a tab strip — `Status` (brain,
+    computer, running now), `Routines` (toggles), `Usage` (this bot, all
+    bots) — and contextual tabs on other screens (`Sections`/`Audit`,
+    `Run`/`Usage`, `By bot`/`Periods`, `Auth`/`Keychain`).
+- **Screens (v1):** chat + timeline · bot settings (persona, brain, tools
+  with `auto|ask|deny`, routines) · model picker dialog (only the bot's own
+  provider connections, grouped, searchable, custom id last) · create bot
+  (from a caterva's `+`, with computer choices) · connections by type ·
+  activity (today's usage, recent runs, audit log) · work transcript
+  (read-only projection of one JSONL run, per-call usage).
+- **Narrow screens (≤ 1120 px):** the right sidebar hides; the left rail
+  becomes a drawer (`min(292px, 84vw)`) opened from a floating button in the
+  top-right corner, closed by backdrop, `Escape` or choosing a bot, and inert
+  while closed.
+- **SSE events (`/api/events`):** `message.delta`, `message.done`,
+  `tool.started`, `tool.finished`, `question.created`, `question.answered`,
+  `work.started`, `work.finished`, `usage.updated`, `bot.status`. After a
+  reconnect the client re-reads `GET /api/state`.
+- **API surface the shell needs:** `GET /api/state` (bots with status,
+  catervas, running works, usage today), `POST /api/bots`, `PATCH /api/bots/:id`,
+  `POST /api/bots/:id/chat`, `POST /api/questions/:id/answer`,
+  `PATCH /api/routines/:id`, `GET/POST /api/connections`,
+  `POST /api/connections/:id/test`, `GET /api/works?status=running`,
+  `GET /api/works/:id`, `GET /api/usage?period=today`, `GET /api/audit`.
+- **Use cases (v1):** chat with a bot and watch the stream · answer a
+  permission ask to resume a paused loop · toggle a routine · change a bot's
+  model from the picker · add or test a connection · create a bot in a caterva ·
+  open a work transcript from the timeline · check activity and the audit log ·
+  switch bots from the rail search or `⌘K`.
 - Later (Tauri) wraps the same SPA if a desktop app is ever needed.
 
 ---
@@ -315,9 +366,9 @@ Open questions to confirm at build time:
 | 1 | Workspace skeleton, core + ports + fakes, core tests | `cargo test` |
 | 2 | Runtime minimum: loop + FakeProvider + fs/exec tools over Computer::Local | deterministic tests, no LLM |
 | 3 | Real provider (OpenAI-compatible) + SSE streaming | first real conversation |
-| 4 | API + minimal UI: chat, create bot, timeline | chat in the browser |
-| 5 | Routine scheduler + toggles | first unattended job |
-| 6 | Usage ledger + Activity screen | v1 complete |
+| 4 | API + shell UI (`design/chepi-shell` 01): chat, create bot, timeline, model picker | chat in the browser |
+| 5 | Bot settings + routine scheduler + toggles | first unattended job |
+| 6 | Usage ledger + Activity + work transcript | v1 complete |
 
 After v1: permission cards + compaction (v1.5) · caterva + bot-to-bot bus +
 service tools (v2) · container/devbox computers + runtime delegation +

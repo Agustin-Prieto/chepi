@@ -1,0 +1,69 @@
+{
+  "title": "chepi — shell + chat timeline",
+  "brief": "Web shell for chepi, a personal multi-purpose agent orchestrator: bots grouped in catervas, a chat timeline with streaming replies, tool-call cards, permission question cards, routine work results with origin badges, and per-bot context (brain, runtime, computer, routines, measured usage).",
+  "artboards": [
+    {
+      "file": "01-caterva-rail.html",
+      "title": "Caterva rail",
+      "tradeoff": "Headerless three-zone layout in the gentle-shell-gpui style: search-first left rail, conversation with no top bar, tabbed right panel. Familiar and scannable with context at hand; the rail and panel take width away from the reading column and compete for attention.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "02-dispatch-console.html",
+      "title": "Dispatch console",
+      "tradeoff": "Dark, monospaced single ledger with top caterva tabs and a status bar: highest information density for daily expert use; long bot prose is tiring to read and the warmth of a conversation is lost.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "03-quick-switcher.html",
+      "title": "Quick switcher",
+      "tradeoff": "No permanent navigation: a full-width editorial conversation with a command-palette bot switcher (⌘K). Calm and spacious; caterva structure and bot discoverability depend on the palette.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "04-bot-settings.html",
+      "title": "Bot settings",
+      "tradeoff": "All four facets of one bot on a single scrolling page, with the right panel acting only as navigation: nothing is hidden behind tabs; the page is long and editing one field means scrolling past the rest.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "05-model-picker.html",
+      "title": "Model picker",
+      "tradeoff": "A modal picker listing only the bot's own provider connections, grouped and searchable with custom id last: predictable and keyboard-driven, but it covers the settings while open.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "06-create-bot.html",
+      "title": "Create bot",
+      "tradeoff": "One guided form opened from the caterva's + button, with computer choices that explain the security boundary: clear about what gets created, but a longer first step for someone who only wants a chat bot.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "07-connections.html",
+      "title": "Connections",
+      "tradeoff": "Flat rows grouped by connection type with keychain-only credential states: honest about never showing a key, but setup is split across screens and Edit/Test stay one click deeper than inline editing.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "08-activity.html",
+      "title": "Activity",
+      "tradeoff": "One mono summary line plus a dense run and audit ledger instead of KPI tiles or charts: exact and copyable, but today's shape is visible while trends across days stay hidden in the Periods tab.",
+      "width": 1440,
+      "height": 900
+    },
+    {
+      "file": "09-work-transcript.html",
+      "title": "Work transcript",
+      "tradeoff": "A read-only projection of one stored JSONL run with expandable tool cards and per-call usage: good for auditing a finished run, but there is no way to step through or steer a live one from here.",
+      "width": 1440,
+      "height": 900
+    }
+  ]
+}

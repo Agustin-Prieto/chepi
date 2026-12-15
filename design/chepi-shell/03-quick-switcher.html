@@ -1,0 +1,437 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chepi — Quick switcher</title>
+<style>
+  :root{
+    --paper:#fbf8f1; --paper-2:#f5f0e5; --ink:#241f19; --muted:#665d51; --faint:#837a6c;
+    --line:#e4dccd; --line-strong:#c9bea9;
+    --accent:#8a3d20; --accent-soft:#f6e6dc;
+    --ok:#2c6242; --warn-bg:#fdf4e2; --warn-line:#c68f2a; --warn-text:#6b4d0e;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    --serif: Georgia, "Iowan Old Style", "Times New Roman", serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--paper); color:var(--ink);
+    font:16px/1.6 var(--sans); -webkit-font-smoothing:antialiased;
+  }
+  :focus-visible{outline:2px solid var(--accent); outline-offset:2px; border-radius:6px}
+
+  .page{display:flex; flex-direction:column; height:100vh; max-height:900px}
+
+  /* ── Top strip ───────────────────────────────────────── */
+  .top{
+    display:flex; align-items:center; gap:14px; flex:none;
+    padding:14px 32px; border-bottom:1px solid var(--line); background:var(--paper);
+  }
+  .brand{font:600 15px/1 var(--sans); letter-spacing:.02em}
+  .where{
+    display:flex; align-items:center; gap:8px;
+    font-size:13px; color:var(--faint);
+  }
+  .where strong{color:var(--ink); font-size:15px; font-weight:600}
+  .where .slash{color:var(--line-strong)}
+  .top .spacer{flex:1}
+  .strip{
+    display:flex; align-items:center; gap:18px; font-size:12px; color:var(--muted);
+  }
+  .strip .item{display:inline-flex; align-items:center; gap:7px}
+  .strip .led{width:6px; height:6px; border-radius:50%; background:var(--ok)}
+  .strip .led.ask{background:var(--warn-line)}
+  .strip b{color:var(--ink); font-weight:600}
+  .strip .usage{font-family:var(--mono); font-size:11.5px}
+
+  /* ── Conversation ────────────────────────────────────── */
+  .scroller{flex:1; min-height:0; overflow-y:auto; padding:36px 32px 12px}
+  .thread{max-width:720px; margin:0 auto; display:grid; gap:28px}
+
+  .turn{display:grid; gap:8px}
+  .byline{
+    display:flex; align-items:baseline; gap:9px;
+    font-size:11.5px; letter-spacing:.06em; text-transform:uppercase; color:var(--faint);
+  }
+  .byline strong{color:var(--ink); letter-spacing:.03em; text-transform:none; font-size:13px; font-weight:600}
+  .byline .tm{font-family:var(--mono); letter-spacing:0}
+
+  .you-text{
+    font-size:16.5px; line-height:1.55; color:var(--ink);
+    border-left:2px solid var(--line-strong); padding-left:16px;
+  }
+  .bot-text{font:17px/1.62 var(--serif); color:#211c17; max-width:65ch}
+  .bot-text p{margin:0 0 10px}
+  .bot-text p:last-child{margin:0}
+  .bot-text code{font:13.5px/1.5 var(--mono); background:var(--paper-2); padding:1px 5px; border-radius:4px}
+
+  /* Work result */
+  .work{
+    border-top:1px solid var(--line); border-bottom:1px solid var(--line);
+    padding:16px 0; display:grid; gap:6px;
+  }
+  .work .kicker{
+    display:inline-flex; align-items:center; gap:8px;
+    font-size:11.5px; font-weight:600; letter-spacing:.04em; text-transform:uppercase;
+    color:#6d3f96;
+  }
+  .work h3{margin:0; font:600 16px/1.4 var(--sans)}
+  .work p{margin:0; font-size:15px; color:var(--muted)}
+  .work .meta{display:flex; gap:16px; flex-wrap:wrap; align-items:center; font-size:12.5px; color:var(--muted)}
+  .work a{color:var(--accent); font-weight:600; text-decoration:none}
+  .work a:hover{text-decoration:underline}
+  .work .cost{font-family:var(--mono); font-size:11.5px; color:var(--faint)}
+
+  /* Inline tool line */
+  .toolline{
+    display:flex; align-items:center; gap:11px; width:100%;
+    background:transparent; border:1px solid var(--line); border-radius:8px;
+    padding:8px 12px; cursor:pointer; text-align:left;
+    font:12.5px/1.4 var(--mono); color:var(--ink);
+  }
+  .toolline:hover{background:var(--paper-2)}
+  .toolline .fn{color:var(--accent); font-weight:600}
+  .toolline .arg{color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0}
+  .toolline .ok{margin-left:auto; color:var(--ok); white-space:nowrap}
+  .toolline .dur{color:var(--faint); white-space:nowrap; font-size:11.5px}
+  .toolout{
+    display:none; margin:6px 0 0; padding:10px 12px; border-radius:8px;
+    background:var(--paper-2); border:1px solid var(--line);
+    font:12.5px/1.55 var(--mono); color:var(--muted); white-space:pre-wrap;
+  }
+  .toolout[data-open]{display:block}
+  .toolout .ok{color:var(--ok)}
+  .note{font-size:11.5px; color:var(--faint)}
+
+  /* Ask card */
+  .ask{
+    border:1px solid var(--warn-line); background:var(--warn-bg);
+    border-radius:10px; padding:18px 20px;
+  }
+  .ask .kicker{
+    margin:0 0 6px; font-size:11px; font-weight:700; letter-spacing:.07em;
+    text-transform:uppercase; color:var(--warn-text);
+  }
+  .ask h3{margin:0 0 4px; font:600 17px/1.35 var(--sans)}
+  .ask .ctx{margin:0 0 10px; font-size:14px; color:var(--warn-text)}
+  .ask pre{
+    margin:0 0 14px; padding:9px 12px; background:#fffdf7;
+    border:1px solid var(--warn-line); border-radius:8px;
+    font:13px/1.5 var(--mono); color:#3f3010; overflow-x:auto;
+  }
+  .ask .actions{display:flex; gap:10px; flex-wrap:wrap}
+  .btn{
+    font:600 14px/1 var(--sans); padding:11px 16px; border-radius:9px; min-height:40px;
+    border:1px solid var(--line-strong); background:var(--paper); color:var(--ink); cursor:pointer;
+  }
+  .btn:hover{background:var(--paper-2)}
+  .btn.primary{background:var(--accent); border-color:var(--accent); color:#fff8f2}
+  .btn.primary:hover{background:#74311a}
+  .btn.ghost{background:transparent; border-color:var(--warn-line); color:var(--warn-text)}
+  .btn:disabled{opacity:.55; cursor:not-allowed}
+
+  .stream{font:17px/1.62 var(--serif)}
+  .stream::after{
+    content:"▌"; color:var(--accent); animation:blink 1s steps(2,start) infinite;
+  }
+  @keyframes blink{to{opacity:0}}
+
+  /* ── Composer ────────────────────────────────────────── */
+  .footer{flex:none; padding:12px 32px 20px; background:var(--paper)}
+  .composer{
+    max-width:720px; margin:0 auto 8px;
+    display:flex; align-items:flex-end; gap:10px;
+    border:1px solid var(--line-strong); border-radius:12px; background:#fffdf8;
+    padding:10px 12px;
+  }
+  .composer:focus-within{border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft)}
+  .composer textarea{
+    flex:1; border:0; background:transparent; resize:none; outline:none;
+    font:16px/1.5 var(--sans); color:var(--ink); min-height:26px; padding:4px 0;
+  }
+  .composer textarea::placeholder{color:var(--faint)}
+  .footer .hints{
+    max-width:720px; margin:0 auto; display:flex; gap:16px; align-items:center;
+    font-size:11.5px; color:var(--faint);
+  }
+  .footer .hints .grow{flex:1}
+  .linkbtn{
+    background:none; border:0; padding:4px 6px; border-radius:6px; cursor:pointer;
+    font:600 12px/1 var(--sans); color:var(--accent);
+  }
+  .linkbtn:hover{background:var(--accent-soft)}
+  kbd{
+    font:11px/1 var(--mono); border:1px solid var(--line-strong); border-radius:4px;
+    padding:2px 5px; background:var(--paper-2); color:var(--muted);
+  }
+
+  /* ── Palette ─────────────────────────────────────────── */
+  .backdrop{
+    position:fixed; inset:0; background:rgba(36,31,25,.32);
+    display:none; align-items:flex-start; justify-content:center; padding-top:12vh; z-index:20;
+  }
+  .backdrop[data-open]{display:flex}
+  .palette{
+    width:min(560px, calc(100vw - 32px)); background:#fffdf8;
+    border:1px solid var(--line-strong); border-radius:14px;
+    box-shadow:0 24px 60px rgba(36,31,25,.25); overflow:hidden;
+  }
+  .palette .search{
+    display:flex; align-items:center; gap:10px; padding:14px 16px;
+    border-bottom:1px solid var(--line);
+  }
+  .palette .search input{
+    flex:1; border:0; outline:none; background:transparent;
+    font:16px/1.4 var(--sans); color:var(--ink);
+  }
+  .palette .search input::placeholder{color:var(--faint)}
+  .palette .esc{font-size:11px; color:var(--faint)}
+  .palette .groups{max-height:52vh; overflow-y:auto; padding:8px}
+  .palette h2{
+    margin:10px 10px 4px; font:600 10.5px/1 var(--sans);
+    letter-spacing:.08em; text-transform:uppercase; color:var(--faint);
+  }
+  .palette h2:first-child{margin-top:2px}
+  .hit{
+    display:flex; align-items:center; gap:12px; width:100%;
+    background:none; border:0; border-radius:9px; padding:10px 11px;
+    cursor:pointer; text-align:left; color:var(--ink);
+  }
+  .hit:hover{background:var(--paper-2)}
+  .hit[aria-current="true"]{background:var(--paper-2); box-shadow:inset 0 0 0 1px var(--line-strong)}
+  .hit .bdot{width:8px; height:8px; border-radius:50%; background:var(--line-strong); flex:none}
+  .hit .bdot.on{background:var(--ok)}
+  .hit .bdot.busy{background:var(--warn-line)}
+  .hit .name{font:600 14.5px/1.3 var(--sans)}
+  .hit .sub{font-size:12px; color:var(--muted); font-family:var(--mono)}
+  .hit .st{margin-left:auto; font-size:11.5px; color:var(--faint)}
+  .palette .pfoot{
+    display:flex; gap:14px; align-items:center; padding:10px 16px;
+    border-top:1px solid var(--line); font-size:11.5px; color:var(--faint); background:var(--paper-2);
+  }
+
+  @media (prefers-reduced-motion: reduce){ *{animation:none !important; transition:none !important} }
+  @media (max-width:860px){
+    .top{padding:12px 18px; flex-wrap:wrap}
+    .strip{width:100%; gap:12px; overflow-x:auto}
+    .scroller{padding:22px 18px 8px}
+    .footer{padding:10px 18px 14px}
+    .thread{gap:22px}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <span class="brand">chepi</span>
+    <span class="where">
+      <span class="slash">/</span> Vaults <span class="slash">/</span> <strong>Engineer</strong>
+    </span>
+    <div class="spacer"></div>
+    <div class="strip" aria-label="Activity summary">
+      <span class="item"><span class="led ask"></span><b>1</b> decision waiting</span>
+      <span class="item"><span class="led"></span><b>Scout</b> working · 1:12</span>
+      <span class="item usage">$0.42 today</span>
+    </div>
+  </header>
+
+  <section class="scroller" aria-label="Timeline">
+    <div class="thread">
+
+      <article class="turn">
+        <div class="byline"><strong>Engineer</strong><span class="tm">08:00</span></div>
+        <div class="work">
+          <span class="kicker">Routine · 08:00</span>
+          <h3>Nightly vault index</h3>
+          <p>Indexed 214 notes. 3 broken links found, all in notes/archive/.</p>
+          <div class="meta">
+            <a href="#">View transcript</a>
+            <span class="cost">9.2k in · 640 out · $0.021</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="turn">
+        <div class="byline"><strong>You</strong><span class="tm">09:12</span></div>
+        <p class="you-text">The UI section of design.md is settled. Start step 1: the workspace skeleton with chepi-core, chepi-port and the fakes.</p>
+      </article>
+
+      <article class="turn">
+        <div class="byline"><strong>Engineer</strong><span class="tm">09:12</span></div>
+        <div class="bot-text">
+          <p>On it. I'll scaffold the Cargo workspace on the devbox and pin the bus guards with unit tests before touching anything else.</p>
+        </div>
+        <button class="toolline" type="button" aria-expanded="false" aria-controls="t1">
+          <span class="fn">fs.write</span>
+          <span class="arg">crates/chepi-core/src/bus.rs</span>
+          <span class="ok">ok</span>
+          <span class="dur">18 ms</span>
+        </button>
+        <pre class="toolout" id="t1">wrote 218 lines
+<span class="ok">+ pub fn check_guards(depth, turns, pair_rate, hourly_cap) -&gt; Verdict</span></pre>
+        <span class="note">Auto-approved by policy · recorded in the audit log</span>
+      </article>
+
+      <article class="turn">
+        <div class="byline"><strong>Engineer</strong><span class="tm">09:14</span></div>
+        <div class="ask" role="group" aria-labelledby="ask3">
+          <p class="kicker">Permission required · exec</p>
+          <h3 id="ask3">Run the workspace tests on devbox</h3>
+          <p class="ctx">The loop is paused until you decide.</p>
+          <pre>cargo test --workspace -- --nocapture</pre>
+          <div class="actions">
+            <button class="btn primary" type="button">Allow once</button>
+            <button class="btn" type="button">Always allow for Engineer</button>
+            <button class="btn ghost" type="button">Deny</button>
+          </div>
+        </div>
+      </article>
+
+      <article class="turn">
+        <div class="byline"><strong>Scout</strong><span class="tm">09:15</span><span class="note">· Work</span></div>
+        <p class="stream">Reading the design notes on caterva bus limits — depth, turns and per-pair rate</p>
+      </article>
+
+    </div>
+  </section>
+
+  <footer class="footer">
+    <form class="composer" onsubmit="return false">
+      <label for="reply" style="position:absolute;left:-9999px">Message Engineer</label>
+      <textarea id="reply" rows="1" placeholder="Message Engineer…"></textarea>
+      <button class="btn primary" type="submit">Send</button>
+    </form>
+    <div class="hints">
+      <button class="linkbtn" type="button" id="open-palette"><kbd>⌘K</kbd> Switch bot</button>
+      <span class="grow"></span>
+      <span>Answers are appended to this bot's chat session</span>
+    </div>
+  </footer>
+</div>
+
+<div class="backdrop" id="backdrop">
+  <div class="palette" role="dialog" aria-modal="true" aria-labelledby="palette-title">
+    <h2 id="palette-title" style="position:absolute;left:-9999px">Switch bot</h2>
+    <div class="search">
+      <label for="q" style="position:absolute;left:-9999px">Search bots and catervas</label>
+      <input id="q" type="text" placeholder="Search bots, catervas, work…" autocomplete="off">
+      <span class="esc"><kbd>esc</kbd></span>
+    </div>
+    <div class="groups">
+      <div role="group" aria-label="Vaults">
+        <h2>Vaults</h2>
+        <button class="hit" aria-current="true" type="button">
+          <span class="bdot on"></span>
+          <span><span class="name">Engineer</span><br><span class="sub">openrouter/claude-sonnet-4.5 · devbox ~/vaults</span></span>
+          <span class="st">1 decision waiting</span>
+        </button>
+        <button class="hit" type="button">
+          <span class="bdot on"></span>
+          <span><span class="name">PM</span><br><span class="sub">anthropic/claude-opus-4.1 · devbox ~/vaults</span></span>
+          <span class="st">idle</span>
+        </button>
+        <button class="hit" type="button">
+          <span class="bdot"></span>
+          <span><span class="name">Reviewer</span><br><span class="sub">google/gemini-2.5-pro · no computer</span></span>
+          <span class="st">idle</span>
+        </button>
+      </div>
+      <div role="group" aria-label="Home">
+        <h2>Home</h2>
+        <button class="hit" type="button">
+          <span class="bdot on"></span>
+          <span><span class="name">Inbox triage</span><br><span class="sub">openrouter/gpt-4.1-mini · service: Gmail</span></span>
+          <span class="st">last run 2 h ago</span>
+        </button>
+        <button class="hit" type="button">
+          <span class="bdot"></span>
+          <span><span class="name">Calendar</span><br><span class="sub">not configured</span></span>
+          <span class="st">off</span>
+        </button>
+      </div>
+      <div role="group" aria-label="Studio">
+        <h2>Studio</h2>
+        <button class="hit" type="button">
+          <span class="bdot busy"></span>
+          <span><span class="name">Scout</span><br><span class="sub">openrouter/gemini-2.5-flash · devbox ~/notes</span></span>
+          <span class="st">working · 1:12</span>
+        </button>
+        <button class="hit" type="button">
+          <span class="bdot"></span>
+          <span><span class="name">Scribe</span><br><span class="sub">openrouter/claude-sonnet-4.5 · devbox ~/drafts</span></span>
+          <span class="st">idle</span>
+        </button>
+      </div>
+    </div>
+    <div class="pfoot">
+      <span><kbd>↑</kbd> <kbd>↓</kbd> navigate</span>
+      <span><kbd>↵</kbd> open</span>
+      <span><kbd>esc</kbd> close</span>
+      <span style="margin-left:auto">6 bots in 3 catervas</span>
+    </div>
+  </div>
+</div>
+
+<script>
+  var backdrop = document.getElementById('backdrop');
+  var opener = document.getElementById('open-palette');
+  var search = document.getElementById('q');
+  var lastFocus = null;
+
+  function openPalette(){
+    lastFocus = document.activeElement;
+    backdrop.setAttribute('data-open', '');
+    search.focus();
+    search.select();
+  }
+  function closePalette(){
+    backdrop.removeAttribute('data-open');
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+  opener.addEventListener('click', openPalette);
+  document.addEventListener('keydown', function (e) {
+    if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
+      e.preventDefault();
+      if (backdrop.hasAttribute('data-open')) closePalette(); else openPalette();
+    }
+    if (e.key === 'Escape' && backdrop.hasAttribute('data-open')) closePalette();
+  });
+  backdrop.addEventListener('mousedown', function (e) {
+    if (e.target === backdrop) closePalette();
+  });
+  var hits = Array.prototype.slice.call(document.querySelectorAll('.hit'));
+  hits.forEach(function (hit) {
+    hit.addEventListener('click', function () {
+      hits.forEach(function (h) { h.removeAttribute('aria-current'); h.removeAttribute('aria-selected'); });
+      hit.setAttribute('aria-current', 'true');
+      hit.setAttribute('aria-selected', 'true');
+    });
+    hit.addEventListener('dblclick', closePalette);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (!backdrop.hasAttribute('data-open')) return;
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    var i = hits.indexOf(document.activeElement);
+    if (i === -1) { hits[0].focus(); return; }
+    var next = e.key === 'ArrowDown' ? Math.min(hits.length - 1, i + 1) : Math.max(0, i - 1);
+    hits[next].focus();
+  });
+  document.querySelectorAll('.toolline').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var out = document.getElementById(btn.getAttribute('aria-controls'));
+      var open = btn.getAttribute('aria-expanded') === 'true';
+      btn.setAttribute('aria-expanded', String(!open));
+      if (open) { out.removeAttribute('data-open'); } else { out.setAttribute('data-open', ''); }
+    });
+  });
+  var replyArea = document.getElementById('reply');
+  replyArea.addEventListener('input', function () {
+    replyArea.style.height = 'auto';
+    replyArea.style.height = replyArea.scrollHeight + 'px';
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chepi — Connections</title>
+<style>
+  :root{
+    --bg:#111113; --panel:#1a1a1d; --panel-2:#202024; --panel-3:#26262b;
+    --line:#2a2a30; --line-2:#383840;
+    --text:#e9e9ec; --muted:#a2a2ab; --faint:#82828c;
+    --accent:#a98bf8; --accent-soft:#2a2340;
+    --ok:#5ec98a; --warn:#e2b45c; --warn-bg:#2a2316; --warn-line:#5a4a24;
+    --radius:10px;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  html{scrollbar-color:#33333b #111113; scrollbar-width:thin}
+  ::-webkit-scrollbar{width:10px; height:10px}
+  ::-webkit-scrollbar-track{background:#111113}
+  ::-webkit-scrollbar-thumb{background:#33333b; border-radius:999px; border:2px solid #111113}
+  ::-webkit-scrollbar-thumb:hover{background:#45454f}
+  ::-webkit-scrollbar-corner{background:#111113}
+  body{margin:0; background:var(--bg); color:var(--text); font:14px/1.55 var(--sans); -webkit-font-smoothing:antialiased}
+  :focus-visible{outline:2px solid var(--accent); outline-offset:2px; border-radius:6px}
+  .skip{position:absolute; left:-9999px; top:8px; z-index:60; background:var(--panel-2); color:var(--text); padding:8px 12px; border-radius:8px; border:1px solid var(--line-2); text-decoration:none}
+  .skip:focus{left:8px}
+  .visually-hidden{position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden}
+
+  .app{display:grid; grid-template-columns:264px minmax(0,1fr) 300px; height:100vh; max-height:900px}
+
+  /* Rail (same as 04) */
+  .rail{background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0}
+  .rail-top{padding:12px 10px 6px}
+  .search{display:flex; align-items:center; gap:8px; background:var(--panel-2); border:1px solid var(--line); border-radius:8px; padding:7px 9px}
+  .search:focus-within{border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft)}
+  .search svg{flex:none; color:var(--faint)}
+  .search input{flex:1; min-width:0; border:0; outline:none; background:transparent; color:var(--text); font:13px/1.4 var(--sans)}
+  .search input::placeholder{color:var(--faint)}
+  .search kbd{font:10.5px/1 var(--mono); color:var(--faint); border:1px solid var(--line-2); border-radius:4px; padding:2px 4px}
+  .rail-scroll{overflow-y:auto; padding:6px 8px 12px; flex:1; min-height:0; scrollbar-color:#2c2c34 #1a1a1d}
+  .rail-scroll::-webkit-scrollbar-track{background:#1a1a1d}
+  .rail-scroll::-webkit-scrollbar-thumb{border-color:#1a1a1d}
+  .group + .group{margin-top:10px}
+  .group-title{display:flex; align-items:center; gap:6px; margin:0; padding:8px 8px 3px; font:600 10.5px/1 var(--sans); letter-spacing:.08em; text-transform:uppercase; color:var(--faint)}
+  .group-title .add{margin-left:auto; background:none; border:0; color:var(--faint); font:14px/1 var(--sans); cursor:pointer; padding:2px 5px; border-radius:5px}
+  .group-title .add:hover{color:var(--text); background:var(--panel-2)}
+  .group ul{list-style:none; margin:0; padding:0}
+  .bot{display:flex; align-items:center; gap:9px; width:100%; padding:7px 9px; border-radius:7px; color:var(--text); text-decoration:none; font:13.5px/1.35 var(--sans)}
+  .bot:hover{background:var(--panel-2)}
+  .dot{width:7px; height:7px; border-radius:50%; flex:none; background:var(--line-2)}
+  .dot.on{background:var(--ok)}
+  .bot .state{margin-left:auto; font:11.5px/1 var(--sans); color:var(--muted)}
+  .rail-foot{border-top:1px solid var(--line); padding:10px 14px 12px; display:grid; gap:7px; font-size:12px; color:var(--muted)}
+  .rail-foot .usage{font:11.5px/1.2 var(--mono); color:var(--muted)}
+  .rail-foot .usage b{color:var(--text); font-weight:600}
+  .rail-foot .links{display:flex; gap:12px}
+  .rail-foot a{color:var(--muted); text-decoration:none}
+  .rail-foot a:hover{color:var(--text)}
+  .rail-foot a[aria-current="page"]{color:var(--text); font-weight:600}
+
+  /* Main (headerless) */
+  .main{overflow-y:auto; min-width:0; min-height:0; background:var(--bg)}
+  .page{max-width:760px; margin:0 auto; padding:14px 28px 44px; display:grid; gap:24px}
+  .page-id{display:flex; align-items:center; justify-content:center; gap:10px; padding:2px 0 2px; font:11.5px/1.4 var(--mono); color:var(--faint); flex-wrap:wrap}
+  .page-id .sep{color:var(--line-2)}
+
+  .sec{display:grid; gap:12px}
+  .sec > h2{margin:0; font:600 10.5px/1 var(--sans); letter-spacing:.08em; text-transform:uppercase; color:var(--faint)}
+  .card{border:1px solid var(--line); background:var(--panel); border-radius:var(--radius); padding:14px 16px; display:grid; gap:14px}
+  .card.flush{padding:0; gap:0}
+
+  .mono{font-family:var(--mono); font-size:12.5px}
+  .muted{color:var(--muted)}
+  .faint{color:var(--faint); font-size:12px}
+
+  .btn{font:600 13px/1 var(--sans); padding:9px 13px; border-radius:8px; min-height:36px; border:1px solid var(--line-2); background:var(--panel-2); color:var(--text); cursor:pointer}
+  .btn:hover{background:var(--panel-3)}
+  .btn.small{padding:7px 10px; min-height:32px; font-size:12.5px}
+  .btn.accent{background:var(--accent); border-color:var(--accent); color:#1b1430}
+  .btn.accent:hover{background:#b9a1fa}
+
+  /* Connection rows */
+  .conn{display:grid; grid-template-columns:minmax(0,1fr) auto auto auto; gap:8px 18px; align-items:center; padding:12px 14px; border-top:1px solid var(--line)}
+  .conn:first-child{border-top:0}
+  .cname{font-weight:600; font-size:13.5px}
+  .cname .tag{margin-left:8px; font:600 10.5px/1.4 var(--sans); letter-spacing:.04em; text-transform:uppercase; color:var(--faint); border:1px solid var(--line-2); border-radius:5px; padding:2px 6px}
+  .cdesc{display:block; color:var(--muted); font-size:12.5px; margin-top:2px}
+  .cstate{display:inline-flex; align-items:center; gap:7px; font-size:12.5px; color:var(--muted); white-space:nowrap}
+  .dot.off{background:var(--line-2)}
+  .ccred{font:11.5px/1.3 var(--mono); color:var(--faint); white-space:nowrap}
+  .clast{font:11.5px/1.3 var(--mono); color:var(--faint); white-space:nowrap}
+  .cbtns{display:flex; gap:6px; justify-content:flex-end}
+
+  .actions{display:flex; gap:10px; align-items:center}
+
+  /* Right sidebar (headerless, tabs first) */
+  .side{border-left:1px solid var(--line); background:var(--panel); display:flex; flex-direction:column; min-height:0}
+  .tabs{display:flex; align-items:center; gap:2px; padding:10px 10px 0; border-bottom:1px solid var(--line); flex:none}
+  .tab{background:none; border:0; border-bottom:2px solid transparent; color:var(--muted); font:600 12px/1 var(--sans); padding:7px 9px 8px; cursor:pointer; border-radius:6px 6px 0 0}
+  .tab:hover{color:var(--text); background:var(--panel-2)}
+  .tab[aria-selected="true"]{color:var(--text); border-bottom-color:var(--accent)}
+  .side-scroll{overflow-y:auto; padding:14px 14px 18px; flex:1; min-height:0; scrollbar-color:#2c2c34 #1a1a1d}
+  .side-scroll::-webkit-scrollbar-track{background:#1a1a1d}
+  .side-scroll::-webkit-scrollbar-thumb{border-color:#1a1a1d}
+  .panel[hidden]{display:none}
+  .side h2{margin:0 0 7px; font:600 10.5px/1 var(--sans); letter-spacing:.08em; text-transform:uppercase; color:var(--faint)}
+  .side section + section{margin-top:16px}
+  .kv{display:grid; grid-template-columns:74px 1fr; gap:6px 10px; margin:0; font-size:12.5px}
+  .kv dt{color:var(--muted)}
+  .kv dd{margin:0; font:12px/1.45 var(--mono); overflow-wrap:anywhere}
+  .notes{margin:0; padding-left:18px; display:grid; gap:8px; font-size:12.5px; color:var(--muted)}
+  .side p{margin:0; font-size:12.5px; color:var(--muted)}
+
+  /* Mobile bots drawer */
+  .rail-toggle{
+    display:none; position:fixed; top:10px; right:10px; z-index:70;
+    width:40px; height:40px; border-radius:10px; border:1px solid var(--line-2);
+    background:var(--panel-2); color:var(--text); cursor:pointer;
+    align-items:center; justify-content:center;
+  }
+  .rail-toggle:hover{background:var(--panel-3)}
+  .rail-backdrop{display:none; position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:65}
+  .rail-backdrop[data-open]{display:block}
+
+  @media (prefers-reduced-motion: reduce){ *{animation:none !important; transition:none !important} }
+  @media (max-width:1120px){
+    .app{grid-template-columns:minmax(0,1fr)}
+    .rail{
+      position:fixed; top:0; left:0; bottom:0; width:min(292px, 84vw);
+      transform:translateX(-100%); transition:transform .2s ease;
+      z-index:66; box-shadow:14px 0 44px rgba(0,0,0,.55);
+    }
+    .rail[data-open]{transform:translateX(0)}
+    .rail-toggle{display:inline-flex}
+    .side{display:none}
+    .page{padding-left:18px; padding-right:18px}
+    .conn{grid-template-columns:minmax(0,1fr) auto; grid-template-areas:"state btns" "cred last" "name name" "desc desc"}
+  }
+</style>
+</head>
+<body>
+<a class="skip" href="#connections">Skip to connections</a>
+<button class="rail-toggle" type="button" id="rail-toggle" aria-controls="rail" aria-expanded="false" aria-label="Bots sidebar">
+  <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg>
+</button>
+<div class="rail-backdrop" id="rail-backdrop"></div>
+
+<div class="app">
+
+  <nav class="rail" id="rail" aria-label="Bots by caterva">
+    <div class="rail-top">
+      <label class="search">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
+        <span class="visually-hidden">Search bots</span>
+        <input type="search" placeholder="Search bots" autocomplete="off">
+        <kbd>⌘K</kbd>
+      </label>
+    </div>
+    <div class="rail-scroll">
+      <section class="group">
+        <h2 class="group-title">Vaults <button class="add" type="button" aria-label="New bot in Vaults">+</button></h2>
+        <ul>
+          <li><a class="bot" href="#"><span class="dot on"></span><span class="name">PM</span><span class="state">idle</span></a></li>
+          <li><a class="bot" href="#"><span class="dot on"></span><span class="name">Engineer</span><span class="state">2 h</span></a></li>
+          <li><a class="bot" href="#"><span class="dot"></span><span class="name">Reviewer</span><span class="state">off</span></a></li>
+        </ul>
+      </section>
+      <section class="group">
+        <h2 class="group-title">Home <button class="add" type="button" aria-label="New bot in Home">+</button></h2>
+        <ul>
+          <li><a class="bot" href="#"><span class="dot on"></span><span class="name">Inbox triage</span><span class="state">2 h</span></a></li>
+          <li><a class="bot" href="#"><span class="dot"></span><span class="name">Calendar</span><span class="state">off</span></a></li>
+        </ul>
+      </section>
+      <section class="group">
+        <h2 class="group-title">Studio <button class="add" type="button" aria-label="New bot in Studio">+</button></h2>
+        <ul>
+          <li><a class="bot" href="#"><span class="dot on"></span><span class="name">Scout</span><span class="state">1:12</span></a></li>
+          <li><a class="bot" href="#"><span class="dot"></span><span class="name">Scribe</span><span class="state">idle</span></a></li>
+        </ul>
+      </section>
+    </div>
+    <div class="rail-foot">
+      <div class="usage"><b>$0.42</b> today · 41 runs</div>
+      <div class="links"><a href="#" aria-current="page">Connections</a><a href="#">Activity</a></div>
+    </div>
+  </nav>
+
+  <main class="main" id="connections">
+    <div class="page">
+      <div class="page-id">
+        <span>Connections</span>
+        <span class="sep" aria-hidden="true">·</span>
+        <span>5 connections</span>
+        <span class="sep" aria-hidden="true">·</span>
+        <span>keychain</span>
+      </div>
+
+      <section class="sec" aria-labelledby="g-llm">
+        <h2 id="g-llm">LLM provider · 3</h2>
+        <div class="card flush">
+          <div class="conn">
+            <div>
+              <span class="cname">OpenRouter — agustin@</span>
+              <span class="cdesc">openrouter/anthropic/claude-sonnet-4.5 and 2 more models</span>
+            </div>
+            <span class="cstate"><span class="dot on" aria-hidden="true"></span>ok</span>
+            <span class="ccred">Key in OS keychain</span>
+            <span class="cbtns">
+              <button class="btn small" type="button">Edit</button>
+              <button class="btn small" type="button">Test</button>
+            </span>
+          </div>
+          <div class="conn">
+            <div>
+              <span class="cname">Anthropic — direct</span>
+              <span class="cdesc">2 models · used by Inbox triage</span>
+            </div>
+            <span class="cstate"><span class="dot on" aria-hidden="true"></span>ok</span>
+            <span class="ccred">Key in OS keychain</span>
+            <span class="cbtns">
+              <button class="btn small" type="button">Edit</button>
+              <button class="btn small" type="button">Test</button>
+            </span>
+          </div>
+          <div class="conn">
+            <div>
+              <span class="cname">Google — direct</span>
+              <span class="cdesc">No key yet — nothing can call it</span>
+            </div>
+            <span class="cstate"><span class="dot off" aria-hidden="true"></span>off</span>
+            <span class="ccred">No key</span>
+            <span class="cbtns"><button class="btn small" type="button">Add key</button></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" aria-labelledby="g-runtime">
+        <h2 id="g-runtime">Runtime · 1</h2>
+        <div class="card flush">
+          <div class="conn">
+            <div>
+              <span class="cname">chepi (own harness)</span>
+              <span class="cdesc">Runs every bot on this machine; no setup, no credentials</span>
+            </div>
+            <span class="cstate"><span class="dot on" aria-hidden="true"></span>always on</span>
+            <span class="ccred">Built-in</span>
+            <span class="cbtns"><span class="ccred" aria-hidden="true">—</span></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" aria-labelledby="g-computer">
+        <h2 id="g-computer">Computer · 1</h2>
+        <div class="card flush">
+          <div class="conn">
+            <div>
+              <span class="cname">devbox — local</span>
+              <span class="cdesc">Tools run inside <span class="mono">~/vaults</span>; this is the security boundary</span>
+            </div>
+            <span class="cstate"><span class="dot on" aria-hidden="true"></span>ok</span>
+            <span class="ccred">No credentials needed</span>
+            <span class="cbtns">
+              <button class="btn small" type="button">Edit</button>
+              <button class="btn small" type="button">Test</button>
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <section class="sec" aria-labelledby="g-service">
+        <h2 id="g-service">Service · 1</h2>
+        <div class="card flush">
+          <div class="conn">
+            <div>
+              <span class="cname">Gmail <span class="tag">v2</span></span>
+              <span class="cdesc">Read and draft mail for Inbox triage; not wired up yet</span>
+            </div>
+            <span class="cstate"><span class="dot off" aria-hidden="true"></span>off</span>
+            <span class="ccred">Not connected</span>
+            <span class="cbtns"><button class="btn small" type="button">Connect</button></span>
+          </div>
+        </div>
+      </section>
+
+      <div class="actions">
+        <button class="btn accent" type="button">Add connection</button>
+        <span class="faint">Credentials are never returned by the API and never logged.</span>
+      </div>
+    </div>
+  </main>
+
+  <aside class="side" aria-label="Connections context">
+    <div class="tabs" role="tablist" aria-label="Connections panels">
+      <button class="tab" role="tab" id="tab-auth" aria-selected="true" aria-controls="panel-auth" type="button">Auth</button>
+      <button class="tab" role="tab" id="tab-keychain" aria-selected="false" aria-controls="panel-keychain" type="button">Keychain</button>
+    </div>
+    <div class="side-scroll">
+      <div class="panel" role="tabpanel" id="panel-auth" aria-labelledby="tab-auth">
+        <section>
+          <h2>How the shell authenticates</h2>
+          <p>The web shell talks to the chepi server with a single bearer token kept in your config. There is no multi-user login, no OAuth dance and no session cookie beyond the tab you opened.</p>
+        </section>
+        <section>
+          <h2>Scope</h2>
+          <dl class="kv">
+            <dt>Token</dt><dd>1 bearer token · in config</dd>
+            <dt>Use</dt><dd>personal · tailnet only</dd>
+            <dt>Keychain</dt><dd>provider keys, not this token</dd>
+          </dl>
+        </section>
+        <section>
+          <h2>Sessions</h2>
+          <p>Live events stream over <span class="mono">/api/events</span> (SSE). The token is checked on connect; nothing is cached between tabs.</p>
+        </section>
+      </div>
+      <div class="panel" role="tabpanel" id="panel-keychain" aria-labelledby="tab-keychain" hidden>
+        <section>
+          <h2>Where keys live</h2>
+          <p>Provider keys and connection tokens are stored in the OS keychain. On a headless Linux box with no keychain, chepi falls back to a file under the state dir with <span class="mono">0600</span> permissions.</p>
+        </section>
+        <section>
+          <h2>What is stored</h2>
+          <ul class="notes">
+            <li>Provider API keys (OpenRouter, Anthropic, Google).</li>
+            <li>Tokens for service connections, e.g. Gmail.</li>
+          </ul>
+        </section>
+        <section>
+          <h2>What is never stored</h2>
+          <ul class="notes">
+            <li>Keys are never returned by the API, written to the audit log or printed into a transcript.</li>
+          </ul>
+        </section>
+      </div>
+    </div>
+  </aside>
+</div>
+
+<script>
+  var tabs = Array.prototype.slice.call(document.querySelectorAll('.tab'));
+  function selectTab(tab) {
+    tabs.forEach(function (t) {
+      var on = t === tab;
+      t.setAttribute('aria-selected', String(on));
+      t.setAttribute('tabindex', on ? '0' : '-1');
+      document.getElementById(t.getAttribute('aria-controls')).hidden = !on;
+    });
+  }
+  tabs.forEach(function (tab, i) {
+    tab.setAttribute('tabindex', tab.getAttribute('aria-selected') === 'true' ? '0' : '-1');
+    tab.addEventListener('click', function () { selectTab(tab); });
+    tab.addEventListener('keydown', function (e) {
+      if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+      e.preventDefault();
+      var next = tabs[(i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      selectTab(next); next.focus();
+    });
+  });
+
+  // Mobile bots drawer: fixed left panel opened from the floating top-right button.
+  (function () {
+    var rail = document.getElementById('rail');
+    var toggle = document.getElementById('rail-toggle');
+    var backdrop = document.getElementById('rail-backdrop');
+    var mq = window.matchMedia('(max-width: 1120px)');
+    function isOpen() { return rail.hasAttribute('data-open'); }
+    function setOpen(open) {
+      if (open && mq.matches) {
+        rail.setAttribute('data-open', '');
+        backdrop.setAttribute('data-open', '');
+        rail.inert = false;
+        toggle.setAttribute('aria-expanded', 'true');
+      } else {
+        rail.removeAttribute('data-open');
+        backdrop.removeAttribute('data-open');
+        rail.inert = mq.matches;
+        toggle.setAttribute('aria-expanded', 'false');
+      }
+    }
+    function sync() { setOpen(false); }
+    sync();
+    if (mq.addEventListener) { mq.addEventListener('change', sync); }
+    toggle.addEventListener('click', function () { setOpen(!isOpen()); });
+    backdrop.addEventListener('click', function () { setOpen(false); toggle.focus(); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && isOpen()) { setOpen(false); toggle.focus(); }
+    });
+    rail.querySelectorAll('a').forEach(function (a) {
+      a.addEventListener('click', function () { if (mq.matches) { setOpen(false); } });
+    });
+  })();
+</script>
+</body>
+</html>

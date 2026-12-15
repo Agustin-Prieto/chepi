@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chepi — Model picker</title>
+<style>
+  :root{
+    --bg:#111113; --panel:#1a1a1d; --panel-2:#202024; --panel-3:#26262b;
+    --line:#2a2a30; --line-2:#383840;
+    --text:#e9e9ec; --muted:#a2a2ab; --faint:#82828c;
+    --accent:#a98bf8; --accent-soft:#2a2340;
+    --ok:#5ec98a;
+    --radius:10px;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  html{scrollbar-color:#33333b #111113; scrollbar-width:thin}
+  ::-webkit-scrollbar{width:10px; height:10px}
+  ::-webkit-scrollbar-track{background:#111113}
+  ::-webkit-scrollbar-thumb{background:#33333b; border-radius:999px; border:2px solid #111113}
+  body{margin:0; background:var(--bg); color:var(--text); font:14px/1.55 var(--sans); -webkit-font-smoothing:antialiased}
+  :focus-visible{outline:2px solid var(--accent); outline-offset:2px; border-radius:6px}
+  .visually-hidden{position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden}
+  .app{display:grid; grid-template-columns:264px minmax(0,1fr) 300px; height:100vh; max-height:900px}
+
+  /* Rail */
+  .rail{background:var(--panel); border-right:1px solid var(--line); display:flex; flex-direction:column; min-height:0}
+  .rail-top{padding:12px 10px 6px}
+  .search{display:flex; align-items:center; gap:8px; background:var(--panel-2); border:1px solid var(--line); border-radius:8px; padding:7px 9px}
+  .search svg{flex:none; color:var(--faint)}
+  .search input{flex:1; min-width:0; border:0; outline:none; background:transparent; color:var(--text); font:13px/1.4 var(--sans)}
+  .search input::placeholder{color:var(--faint)}
+  .search kbd{font:10.5px/1 var(--mono); color:var(--faint); border:1px solid var(--line-2); border-radius:4px; padding:2px 4px}
+  .rail-scroll{overflow-y:auto; padding:6px 8px 12px; flex:1; min-height:0}
+  .group + .group{margin-top:10px}
+  .group-title{margin:0; padding:8px 8px 3px; font:600 10.5px/1 var(--sans); letter-spacing:.08em; text-transform:uppercase; color:var(--faint)}
+  .group ul{list-style:none; margin:0; padding:0}
+  .bot{display:flex; align-items:center; gap:9px; width:100%; padding:7px 9px; border-radius:7px; color:var(--text); text-decoration:none; font:13.5px/1.35 var(--sans)}
+  .bot.is-active{background:linear-gradient(90deg, rgba(169,139,248,.18), rgba(169,139,248,.03)); box-shadow:inset 2px 0 0 var(--accent); color:#f2eeff; font-weight:600}
+  .dot{width:7px; height:7px; border-radius:50%; flex:none; background:var(--line-2)}
+  .dot.on{background:var(--ok)}
+  .bot .state{margin-left:auto; font:11.5px/1 var(--sans); color:var(--muted)}
+  .rail-foot{border-top:1px solid var(--line); padding:10px 14px 12px; display:grid; gap:7px; font-size:12px; color:var(--muted)}
+  .rail-foot .usage{font:11.5px/1.2 var(--mono)}
+  .rail-foot .usage b{color:var(--text)}
+  .rail-foot .links{display:flex; gap:12px}
+  .rail-foot a{color:var(--muted); text-decoration:none}
+
+  /* Main behind the dialog */
+  .main{overflow:hidden; min-width:0; min-height:0; background:var(--bg); position:relative}
+  .main::after{content:""; position:absolute; inset:0; background:rgba(10,10,12,.55)}
+  .page{max-width:760px; margin:0 auto; padding:14px 28px; display:grid; gap:22px}
+  .page-id{display:flex; align-items:center; justify-content:center; gap:10px; font:11.5px/1.4 var(--mono); color:var(--faint)}
+  .page-id .tn{color:var(--muted); font-weight:600}
+  .sec{display:grid; gap:10px}
+  .sec > h2{margin:0; font:600 10.5px/1 var(--sans); letter-spacing:.08em; text-transform:uppercase; color:var(--faint)}
+  .card{border:1px solid var(--line); background:var(--panel); border-radius:var(--radius); padding:14px 16px; display:grid; gap:12px}
+  .field{display:grid; gap:6px}
+  .field > label{font:600 12px/1.3 var(--sans); color:var(--muted)}
+  .inp{background:var(--panel-2); border:1px solid var(--line); border-radius:8px; color:var(--text); font:12.5px/1.5 var(--mono); padding:8px 10px}
+
+  /* Right sidebar */
+  .side{border-left:1px solid var(--line); background:var(--panel); display:flex; flex-direction:column; min-height:0}
+  .tabs{display:flex; align-items:center; gap:2px; padding:10px 10px 0; border-bottom:1px solid var(--line)}
+  .tab{background:none; border:0; border-bottom:2px solid transparent; color:var(--muted); font:600 12px/1 var(--sans); padding:7px 9px 8px; border-radius:6px 6px 0 0}
+  .tab[aria-selected="true"]{color:var(--text); border-bottom-color:var(--accent)}
+  .side-scroll{overflow-y:auto; padding:14px; flex:1; min-height:0}
+  .side h2{margin:0 0 7px; font:600 10.5px/1 var(--sans); letter-spacing:.08em; text-transform:uppercase; color:var(--faint)}
+  .nav{list-style:none; margin:0; padding:0; display:grid; gap:2px}
+  .nav a{display:flex; gap:8px; padding:7px 9px; border-radius:7px; color:var(--text); text-decoration:none; font-size:13px}
+  .nav a .step{font:11px/1 var(--mono); color:var(--faint)}
+
+  /* Dialog */
+  .backdrop{position:fixed; inset:0; background:rgba(8,8,10,.6); display:flex; align-items:flex-start; justify-content:center; padding-top:11vh; z-index:20}
+  .backdrop[hidden]{display:none}
+  .picker{
+    width:min(620px, calc(100vw - 32px)); background:var(--panel);
+    border:1px solid var(--line-2); border-radius:14px; overflow:hidden;
+    box-shadow:0 28px 70px rgba(0,0,0,.55); display:flex; flex-direction:column; max-height:74vh;
+  }
+  .picker .head{display:flex; align-items:center; gap:10px; padding:12px 14px; border-bottom:1px solid var(--line)}
+  .picker .head svg{flex:none; color:var(--faint)}
+  .picker .head input{flex:1; min-width:0; border:0; outline:none; background:transparent; color:var(--text); font:14px/1.4 var(--sans)}
+  .picker .head input::placeholder{color:var(--faint)}
+  .picker .head kbd{font:10.5px/1 var(--mono); color:var(--faint); border:1px solid var(--line-2); border-radius:4px; padding:3px 5px}
+  .picker .list{overflow-y:auto; padding:8px}
+  .picker h2{margin:10px 10px 4px; font:600 10.5px/1 var(--sans); letter-spacing:.08em; text-transform:uppercase; color:var(--faint)}
+  .picker h2:first-child{margin-top:2px}
+  .hit{display:flex; align-items:center; gap:10px; width:100%; background:none; border:0; border-radius:8px; padding:8px 10px; cursor:pointer; text-align:left; color:var(--text)}
+  .hit:hover{background:var(--panel-2)}
+  .hit[aria-selected="true"]{background:var(--panel-2); box-shadow:inset 0 0 0 1px var(--line-2)}
+  .hit .mname{font:600 13.5px/1.3 var(--sans)}
+  .hit .mid{font:11.5px/1.35 var(--mono); color:var(--muted)}
+  .hit .right{margin-left:auto; font:11.5px/1 var(--sans); color:var(--faint); white-space:nowrap}
+  .hit .check{color:var(--accent); font:12px/1 var(--sans); font-weight:700}
+  .custom{display:flex; gap:8px; padding:4px 10px 8px}
+  .custom input{flex:1; min-width:0; background:var(--panel-2); border:1px solid var(--line); border-radius:8px; color:var(--text); font:12.5px/1.4 var(--mono); padding:8px 10px; outline:none}
+  .custom input:focus{border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft)}
+  .custom .btn{font:600 12.5px/1 var(--sans); padding:8px 11px; border-radius:8px; border:1px solid var(--line-2); background:var(--panel-2); color:var(--text); cursor:pointer; min-height:34px}
+  .custom .btn:hover{background:var(--panel-3)}
+  .picker .foot{display:flex; gap:14px; align-items:center; padding:10px 14px; border-top:1px solid var(--line); font-size:11.5px; color:var(--faint); background:var(--panel-2)}
+  .picker .foot kbd{font:10.5px/1 var(--mono); border:1px solid var(--line-2); border-radius:4px; padding:2px 4px}
+
+  /* Mobile bots drawer */
+  .rail-toggle{
+    display:none; position:fixed; top:10px; right:10px; z-index:70;
+    width:40px; height:40px; border-radius:10px; border:1px solid var(--line-2);
+    background:var(--panel-2); color:var(--text); cursor:pointer;
+    align-items:center; justify-content:center;
+  }
+  .rail-toggle:hover{background:var(--panel-3)}
+  .rail-backdrop{display:none; position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:65}
+  .rail-backdrop[data-open]{display:block}
+
+  @media (prefers-reduced-motion: reduce){ *{animation:none !important; transition:none !important} }
+  @media (max-width:1120px){
+    .app{grid-template-columns:minmax(0,1fr)}
+    .rail{
+      position:fixed; top:0; left:0; bottom:0; width:min(292px, 84vw);
+      transform:translateX(-100%); transition:transform .2s ease;
+      z-index:66; box-shadow:14px 0 44px rgba(0,0,0,.55);
+    }
+    .rail[data-open]{transform:translateX(0)}
+    .rail-toggle{display:inline-flex}
+    .side{display:none}
+  }
+</style>
+</head>
+<body>
+<button class="rail-toggle" type="button" id="rail-toggle" aria-controls="rail" aria-expanded="false" aria-label="Bots sidebar">
+  <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg>
+</button>
+<div class="rail-backdrop" id="rail-backdrop"></div>
+
+<div class="app">
+  <nav class="rail" id="rail" aria-label="Bots by caterva">
+    <div class="rail-top">
+      <label class="search">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
+        <span class="visually-hidden">Search bots</span>
+        <input type="search" placeholder="Search bots" autocomplete="off">
+        <kbd>⌘K</kbd>
+      </label>
+    </div>
+    <div class="rail-scroll">
+      <section class="group">
+        <h2 class="group-title">Vaults</h2>
+        <ul>
+          <li><a class="bot" href="#"><span class="dot on"></span>PM<span class="state">idle</span></a></li>
+          <li><a class="bot is-active" href="#"><span class="dot on"></span>Engineer<span class="state">2 h</span></a></li>
+          <li><a class="bot" href="#"><span class="dot"></span>Reviewer<span class="state">off</span></a></li>
+        </ul>
+      </section>
+      <section class="group">
+        <h2 class="group-title">Home</h2>
+        <ul><li><a class="bot" href="#"><span class="dot on"></span>Inbox triage<span class="state">2 h</span></a></li></ul>
+      </section>
+      <section class="group">
+        <h2 class="group-title">Studio</h2>
+        <ul><li><a class="bot" href="#"><span class="dot on"></span>Scout<span class="state">1:12</span></a></li></ul>
+      </section>
+    </div>
+    <div class="rail-foot">
+      <div class="usage"><b>$0.42</b> today · 41 runs</div>
+      <div class="links"><a href="#">Connections</a><a href="#">Activity</a></div>
+    </div>
+  </nav>
+
+  <main class="main" aria-hidden="true">
+    <div class="page">
+      <div class="page-id"><span class="tn">Engineer</span>·<span>Vaults</span>·<span>settings</span></div>
+      <section class="sec">
+        <h2>Persona</h2>
+        <div class="card"><div class="field"><label>Name</label><div class="inp">Engineer</div></div></div>
+      </section>
+      <section class="sec">
+        <h2>Brain</h2>
+        <div class="card">
+          <div class="field"><label>Provider connection</label><div class="inp">OpenRouter — agustin@ (3 models)</div></div>
+          <div class="field"><label>Model</label><div class="inp">openrouter/anthropic/claude-sonnet-4.5</div></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <aside class="side" aria-hidden="true">
+    <div class="tabs" role="tablist" aria-label="Bot panels">
+      <button class="tab" role="tab" aria-selected="true" type="button">Sections</button>
+      <button class="tab" role="tab" aria-selected="false" type="button">Audit</button>
+    </div>
+    <div class="side-scroll">
+      <h2>On this screen</h2>
+      <ul class="nav">
+        <li><a href="#"><span class="step">01</span> Persona</a></li>
+        <li><a href="#"><span class="step">02</span> Brain</a></li>
+        <li><a href="#"><span class="step">03</span> Tools</a></li>
+        <li><a href="#"><span class="step">04</span> Routines</a></li>
+      </ul>
+    </div>
+  </aside>
+</div>
+
+<div class="backdrop" id="backdrop">
+  <div class="picker" role="dialog" aria-modal="true" aria-labelledby="picker-title">
+    <h2 id="picker-title" class="visually-hidden">Change model</h2>
+    <div class="head">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
+      <label for="q" class="visually-hidden">Search models by name, id or provider</label>
+      <input id="q" type="text" placeholder="Search models by name, id or provider" autocomplete="off">
+      <kbd>esc</kbd>
+    </div>
+    <div class="list" id="list">
+      <div data-group>
+        <h2>OpenRouter</h2>
+        <button class="hit" type="button" aria-selected="true">
+          <span><span class="mname">Claude Sonnet 4.5</span><br><span class="mid">openrouter/anthropic/claude-sonnet-4.5</span></span>
+          <span class="right"><span class="check">selected</span></span>
+        </button>
+        <button class="hit" type="button">
+          <span><span class="mname">Claude Opus 4.1</span><br><span class="mid">openrouter/anthropic/claude-opus-4.1</span></span>
+        </button>
+        <button class="hit" type="button">
+          <span><span class="mname">GPT-4.1</span><br><span class="mid">openrouter/openai/gpt-4.1</span></span>
+        </button>
+        <button class="hit" type="button">
+          <span><span class="mname">Gemini 2.5 Pro</span><br><span class="mid">openrouter/google/gemini-2.5-pro</span></span>
+        </button>
+        <button class="hit" type="button">
+          <span><span class="mname">Gemini 2.5 Flash</span><br><span class="mid">openrouter/google/gemini-2.5-flash</span></span>
+        </button>
+      </div>
+      <div data-group>
+        <h2>Anthropic — direct</h2>
+        <button class="hit" type="button">
+          <span><span class="mname">Claude Sonnet 4.5</span><br><span class="mid">anthropic/claude-sonnet-4.5</span></span>
+        </button>
+        <button class="hit" type="button">
+          <span><span class="mname">Claude Haiku 4</span><br><span class="mid">anthropic/claude-haiku-4</span></span>
+        </button>
+      </div>
+      <div data-group>
+        <h2>Custom id</h2>
+        <div class="custom">
+          <label for="custom-id" class="visually-hidden">Custom model id</label>
+          <input id="custom-id" type="text" placeholder="provider/model-id">
+          <button class="btn" type="button">Use custom id</button>
+        </div>
+      </div>
+    </div>
+    <div class="foot">
+      <span><kbd>↑</kbd> <kbd>↓</kbd> navigate</span>
+      <span><kbd>↵</kbd> select</span>
+      <span><kbd>esc</kbd> close</span>
+      <span style="margin-left:auto">7 models · 2 providers</span>
+    </div>
+  </div>
+</div>
+
+<script>
+  var backdrop = document.getElementById('backdrop');
+  var search = document.getElementById('q');
+  var list = document.getElementById('list');
+  var groups = Array.prototype.slice.call(list.querySelectorAll('[data-group]'));
+
+  search.addEventListener('input', function () {
+    var q = search.value.trim().toLowerCase();
+    groups.forEach(function (g) {
+      var hits = 0;
+      g.querySelectorAll('.hit').forEach(function (hit) {
+        var match = !q || hit.textContent.toLowerCase().indexOf(q) !== -1;
+        hit.hidden = !match;
+        if (match) hits++;
+      });
+      g.hidden = q && hits === 0 && !g.querySelector('.custom');
+    });
+  });
+
+  backdrop.addEventListener('mousedown', function (e) { if (e.target === backdrop) backdrop.hidden = true; });
+  document.addEventListener('keydown', function (e) {
+    if (backdrop.hidden) return;
+    if (e.key === 'Escape') { backdrop.hidden = true; search.focus(); return; }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      var hits = Array.prototype.slice.call(list.querySelectorAll('.hit')).filter(function (h) { return !h.hidden; });
+      if (!hits.length) return;
+      e.preventDefault();
+      var i = hits.indexOf(document.activeElement);
+      var next = e.key === 'ArrowDown' ? Math.min(hits.length - 1, i + 1) : Math.max(0, i - 1);
+      hits[next].focus();
+    }
+  });
+  search.focus();
+
+  // Mobile bots drawer: fixed left panel opened from the floating top-right button.
+  (function () {
+    var rail = document.getElementById('rail');
+    var toggle = document.getElementById('rail-toggle');
+    var backdrop = document.getElementById('rail-backdrop');
+    var mq = window.matchMedia('(max-width: 1120px)');
+    function isOpen() { return rail.hasAttribute('data-open'); }
+    function setOpen(open) {
+      if (open && mq.matches) {
+        rail.setAttribute('data-open', '');
+        backdrop.setAttribute('data-open', '');
+        rail.inert = false;
+        toggle.setAttribute('aria-expanded', 'true');
+      } else {
+        rail.removeAttribute('data-open');
+        backdrop.removeAttribute('data-open');
+        rail.inert = mq.matches;
+        toggle.setAttribute('aria-expanded', 'false');
+      }
+    }
+    function sync() { setOpen(false); }
+    sync();
+    if (mq.addEventListener) { mq.addEventListener('change', sync); }
+    toggle.addEventListener('click', function () { setOpen(!isOpen()); });
+    backdrop.addEventListener('click', function () { setOpen(false); toggle.focus(); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && isOpen()) { setOpen(false); toggle.focus(); }
+    });
+    rail.querySelectorAll('a').forEach(function (a) {
+      a.addEventListener('click', function () { if (mq.matches) { setOpen(false); } });
+    });
+  })();
+</script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "comments": [
+    {
+      "id": "8qss0cj8",
+      "file": "01-caterva-rail.html",
+      "selector": "#timeline",
+      "excerpt": "Engineer · openrouter · claude-sonnet-4.5 · devbox ~/vaults Engineer 08:00 ROUTINE · 08:00 Nightly vault index Indexed 214 notes. 3 broken links found, all in notes/archive/. View transcript 9.2k in · 640 out · $0.021 You 09:12 The UI section of design.md is settled. Start step 1: the workspace skel",
+      "comment": "el scrollbar en modo oscuro debe ser negra",
+      "createdAt": "2026-12-15T12:52:02.634Z",
+      "status": "resolved",
+      "sentAt": "2026-12-15T12:52:02.656Z",
+      "resolvedAt": "2026-12-15T12:52:09.307Z",
+      "resolution": "Added dark scrollbars: black track (#111113) with dark rounded thumb (WebKit) and scrollbar-color for Firefox on the timeline and both sidebars."
+    }
+  ]
+}

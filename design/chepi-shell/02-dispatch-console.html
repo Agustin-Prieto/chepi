@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chepi — Dispatch console</title>
+<style>
+  :root{
+    --bg:#0c0e10; --panel:#12161a; --panel-2:#161b20;
+    --line:#222b31; --line-strong:#33424b;
+    --text:#dde4e3; --muted:#8b979a; --faint:#6d7a7e;
+    --accent:#6ad3a4; --accent-dim:#1d3a31;
+    --warn:#e2b45c; --warn-dim:#3a2f16;
+    --err:#f08a7e; --err-dim:#3a1f1c;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font:13.5px/1.55 var(--mono);
+    -webkit-font-smoothing:antialiased;
+  }
+  :focus-visible{outline:2px solid var(--accent); outline-offset:2px; border-radius:4px}
+
+  .shell{display:flex; flex-direction:column; height:100vh; max-height:900px}
+
+  /* ── Top bar ─────────────────────────────────────────── */
+  .top{
+    display:flex; align-items:center; gap:18px;
+    padding:0 16px; height:46px; border-bottom:1px solid var(--line);
+    background:var(--panel); flex:none;
+  }
+  .brand{font-size:14px; font-weight:700; color:var(--accent); letter-spacing:-.01em}
+  .tabs{display:flex; gap:2px; margin-left:6px}
+  .tab{
+    background:none; border:1px solid transparent; border-radius:6px;
+    color:var(--muted); font:13px/1 var(--mono); padding:8px 11px; cursor:pointer;
+  }
+  .tab:hover{color:var(--text); background:var(--panel-2)}
+  .tab[aria-selected="true"]{color:var(--text); background:var(--panel-2); border-color:var(--line-strong)}
+  .top .right{margin-left:auto; display:flex; align-items:center; gap:16px; font-size:12px; color:var(--muted)}
+  .top .right a{color:var(--muted); text-decoration:none}
+  .top .right a:hover{color:var(--text)}
+  .pill{
+    display:inline-flex; align-items:center; gap:6px;
+    border:1px solid var(--line); border-radius:999px; padding:3px 9px; font-size:11.5px;
+  }
+  .pill .led{width:6px; height:6px; border-radius:50%; background:var(--accent)}
+  .pill .led.warn{background:var(--warn)}
+  .top .usage b{color:var(--text); font-weight:600}
+
+  /* ── Body ────────────────────────────────────────────── */
+  .body{flex:1; min-height:0; display:grid; grid-template-columns:212px minmax(0,1fr)}
+
+  .bots{
+    border-right:1px solid var(--line); background:var(--panel);
+    overflow-y:auto; padding:12px 8px; min-height:0;
+  }
+  .bots h2{
+    margin:12px 8px 6px; font:600 10.5px/1 var(--mono);
+    letter-spacing:.08em; text-transform:uppercase; color:var(--faint);
+  }
+  .bots h2:first-child{margin-top:4px}
+  .bot{
+    display:flex; align-items:center; gap:8px; width:100%;
+    background:none; border:1px solid transparent; border-radius:6px;
+    color:var(--text); font:13px/1.2 var(--mono); padding:8px 9px; cursor:pointer; text-align:left;
+  }
+  .bot:hover{background:var(--panel-2)}
+  .bot[aria-current="true"]{background:var(--accent-dim); border-color:#2c5748; color:#dff7ea}
+  .bot .dot{width:7px; height:7px; border-radius:50%; background:var(--line-strong); flex:none}
+  .bot .dot.on{background:var(--accent)}
+  .bot .dot.busy{background:var(--warn)}
+  .bot .st{margin-left:auto; font-size:11px; color:var(--muted)}
+  .bot[aria-current="true"] .st{color:#9fdcc0}
+
+  /* ── Ledger ──────────────────────────────────────────── */
+  .main{display:flex; flex-direction:column; min-width:0; min-height:0}
+  .crumbs{
+    display:flex; align-items:center; gap:10px; flex:none;
+    padding:10px 18px; border-bottom:1px solid var(--line); font-size:12px; color:var(--muted);
+  }
+  .crumbs strong{color:var(--text); font-weight:600}
+  .crumbs .sep{color:var(--faint)}
+  .crumbs .right{margin-left:auto; color:var(--faint)}
+
+  .ledger{flex:1; min-height:0; overflow-y:auto; padding:12px 18px 16px}
+  .row{display:grid; grid-template-columns:74px 92px minmax(0,1fr); gap:12px; padding:5px 0; align-items:baseline}
+  .row .ts{color:var(--faint); font-size:12px; font-variant-numeric:tabular-nums}
+  .row .src{font-size:11.5px; }
+  .src.you{color:var(--muted)}
+  .src.bot{color:var(--accent)}
+  .src.routine{color:#c39be8}
+  .src.tool{color:#8fb8ff}
+  .row .txt{min-width:0}
+
+  .msg{color:var(--text)}
+  .msg.you{color:#c9d4d3}
+
+  .result{
+    border-left:2px solid #a97fd6; padding:2px 0 2px 10px;
+  }
+  .result .title{color:var(--text); font-weight:600}
+  .result .detail{color:var(--muted); font-size:12.5px}
+  .result .links{margin-top:3px; font-size:12px; display:flex; gap:14px; flex-wrap:wrap}
+  .result .links a{color:var(--accent); text-decoration:none}
+  .result .links a:hover{text-decoration:underline}
+  .result .links .cost{color:var(--faint)}
+
+  .toolrow{margin:2px 0}
+  .toolbtn{
+    display:flex; align-items:baseline; gap:10px; width:100%;
+    background:var(--panel); border:1px solid var(--line); border-radius:6px;
+    color:var(--text); font:12.5px/1.4 var(--mono); padding:6px 10px; cursor:pointer; text-align:left;
+  }
+  .toolbtn:hover{border-color:var(--line-strong); background:var(--panel-2)}
+  .toolbtn .fname{color:#8fb8ff; font-weight:600}
+  .toolbtn .arg{color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0}
+  .toolbtn .ok{color:var(--accent); white-space:nowrap}
+  .toolbtn .dur{color:var(--faint); white-space:nowrap}
+  .toolbtn .car{margin-left:auto; color:var(--faint); white-space:nowrap}
+  .toolout{
+    display:none; margin:0; padding:8px 12px; border:1px dashed var(--line-strong);
+    border-top:0; border-radius:0 0 6px 6px; background:#0a0c0e;
+    color:var(--muted); font-size:12px; white-space:pre-wrap; overflow-x:auto;
+  }
+  .toolout[data-open]{display:block}
+  .toolout .ok{color:var(--accent)}
+  .auditnote{font-size:11.5px; color:var(--faint); padding-left:2px}
+
+  .ask{
+    border:1px solid var(--warn); border-radius:8px; background:var(--warn-dim);
+    padding:12px 14px; margin:2px 0;
+  }
+  .ask .kicker{font-size:11px; letter-spacing:.07em; text-transform:uppercase; color:var(--warn); font-weight:700}
+  .ask .q{color:#f6e6c2; margin:5px 0 8px}
+  .ask pre{
+    margin:0 0 10px; padding:7px 10px; border:1px solid #5a4a24; border-radius:6px;
+    background:#191408; color:#f4e3bd; font-size:12.5px; overflow-x:auto;
+  }
+  .ask .paused{color:var(--warn); font-size:12px; margin:0 0 10px}
+  .keys{display:flex; gap:8px; flex-wrap:wrap}
+  .keybtn{
+    background:#241c0c; border:1px solid #5a4a24; color:#f6e6c2;
+    font:12.5px/1 var(--mono); padding:8px 11px; border-radius:6px; cursor:pointer; min-height:36px;
+  }
+  .keybtn:hover{background:#2f2410}
+  .keybtn.primary{background:var(--warn); border-color:var(--warn); color:#1c1505; font-weight:700}
+  .keybtn kbd{
+    font:inherit; font-size:11px; padding:0 4px; border-radius:3px;
+    border:1px solid currentColor; opacity:.8; margin-right:6px;
+  }
+
+  .stream{color:var(--text)}
+  .stream::after{
+    content:"▌"; color:var(--accent); margin-left:1px;
+    animation:blink 1s steps(2,start) infinite;
+  }
+  @keyframes blink{to{opacity:0}}
+
+  .composer{
+    flex:none; border-top:1px solid var(--line); background:var(--panel);
+    padding:10px 18px; display:flex; align-items:center; gap:10px;
+  }
+  .composer .prompt{color:var(--accent)}
+  .composer input{
+    flex:1; background:transparent; border:0; outline:none; color:var(--text);
+    font:13.5px/1.4 var(--mono); padding:6px 0;
+  }
+  .composer input::placeholder{color:var(--faint)}
+  .composer .send{
+    background:var(--accent-dim); border:1px solid #2c5748; color:#dff7ea;
+    font:12.5px/1 var(--mono); padding:8px 12px; border-radius:6px; cursor:pointer;
+  }
+
+  /* ── Bottom status bar ───────────────────────────────── */
+  .status{
+    flex:none; display:flex; align-items:center; gap:16px;
+    padding:0 16px; height:28px; border-top:1px solid var(--line);
+    background:var(--panel); font-size:11.5px; color:var(--muted);
+  }
+  .status .item{display:inline-flex; align-items:center; gap:6px}
+  .status .dot{width:6px; height:6px; border-radius:50%; background:var(--accent)}
+  .status .dot.warn{background:var(--warn)}
+  .status .right{margin-left:auto; display:flex; gap:16px}
+
+  @media (prefers-reduced-motion: reduce){
+    *{animation:none !important; transition:none !important}
+  }
+  @media (max-width:900px){
+    .body{grid-template-columns:1fr; grid-template-rows:auto minmax(0,1fr)}
+    .bots{display:flex; gap:6px; overflow-x:auto; border-right:0; border-bottom:1px solid var(--line); padding:8px}
+    .bots h2{display:none}
+    .bot{width:auto; white-space:nowrap}
+    .row{grid-template-columns:64px minmax(0,1fr); }
+    .row .src{grid-column:1; grid-row:2}
+    .row .txt{grid-column:2; grid-row:1 / span 2}
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <header class="top">
+    <span class="brand">chepi</span>
+    <nav class="tabs" role="tablist" aria-label="Catervas">
+      <button class="tab" role="tab" aria-selected="true" type="button">Vaults</button>
+      <button class="tab" role="tab" aria-selected="false" type="button">Home</button>
+      <button class="tab" role="tab" aria-selected="false" type="button">Studio</button>
+    </nav>
+    <div class="right">
+      <span class="pill"><span class="led"></span>SSE live</span>
+      <span class="usage">today <b>$0.42</b> · 41 runs</span>
+      <a href="#">Connections</a>
+      <a href="#">Activity</a>
+    </div>
+  </header>
+
+  <div class="body">
+    <nav class="bots" aria-label="Bots in Vaults">
+      <h2>Vaults</h2>
+      <button class="bot" type="button"><span class="dot on"></span>PM<span class="st">idle</span></button>
+      <button class="bot" type="button" aria-current="true"><span class="dot on"></span>Engineer<span class="st">busy</span></button>
+      <button class="bot" type="button"><span class="dot"></span>Reviewer<span class="st">idle</span></button>
+      <h2>Running</h2>
+      <button class="bot" type="button"><span class="dot busy"></span>Scout<span class="st">1:12</span></button>
+    </nav>
+
+    <main class="main">
+      <div class="crumbs">
+        <strong>Engineer</strong><span class="sep">·</span><span>Vaults</span>
+        <span class="sep">·</span><span>openrouter/claude-sonnet-4.5</span>
+        <span class="sep">·</span><span>devbox ~/vaults</span>
+        <span class="right">chat session · 42 messages</span>
+      </div>
+
+      <section class="ledger" aria-label="Timeline">
+
+        <div class="row">
+          <span class="ts">08:00:02</span>
+          <span class="src routine">routine</span>
+          <div class="txt result">
+            <div class="title">Nightly vault index <span style="color:var(--faint);font-weight:400">· Routine 08:00</span></div>
+            <div class="detail">Indexed 214 notes. 3 broken links found, all in notes/archive/.</div>
+            <div class="links">
+              <a href="#">View transcript</a>
+              <span class="cost">9.2k in · 640 out · $0.021</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="row">
+          <span class="ts">09:12:04</span>
+          <span class="src you">you</span>
+          <div class="txt msg you">The UI section of design.md is settled. Start step 1: the workspace skeleton with chepi-core, chepi-port and the fakes.</div>
+        </div>
+
+        <div class="row">
+          <span class="ts">09:12:11</span>
+          <span class="src bot">engineer</span>
+          <div class="txt msg">On it. Scaffolding the Cargo workspace on devbox and pinning the bus guards with unit tests first.</div>
+        </div>
+
+        <div class="row">
+          <span class="ts">09:12:19</span>
+          <span class="src tool">tool</span>
+          <div class="txt">
+            <div class="toolrow">
+              <button class="toolbtn" type="button" aria-expanded="false" aria-controls="out-1">
+                <span class="fname">fs.write</span>
+                <span class="arg">crates/chepi-core/src/bus.rs</span>
+                <span class="ok">ok</span>
+                <span class="dur">18 ms</span>
+                <span class="car" aria-hidden="true">▸</span>
+              </button>
+              <pre class="toolout" id="out-1">wrote 218 lines
+<span class="ok">+ pub fn check_guards(depth, turns, pair_rate, hourly_cap) -&gt; Verdict</span></pre>
+            </div>
+            <div class="auditnote">auto-approved · audit log #1842</div>
+          </div>
+        </div>
+
+        <div class="row">
+          <span class="ts">09:12:26</span>
+          <span class="src tool">tool</span>
+          <div class="txt">
+            <div class="toolrow">
+              <button class="toolbtn" type="button" aria-expanded="false" aria-controls="out-2">
+                <span class="fname">fs.write</span>
+                <span class="arg">crates/chepi-port/src/lib.rs</span>
+                <span class="ok">ok</span>
+                <span class="dur">9 ms</span>
+                <span class="car" aria-hidden="true">▸</span>
+              </button>
+              <pre class="toolout" id="out-2">wrote 61 lines
+<span class="ok">+ trait Provider, AgentRuntime, Computer, Ingress</span>
+<span class="ok">+ pub mod fake;</span></pre>
+            </div>
+          </div>
+        </div>
+
+        <div class="row">
+          <span class="ts">09:14:02</span>
+          <span class="src bot">engineer</span>
+          <div class="txt">
+            <div class="ask" role="group" aria-labelledby="ask2">
+              <div class="kicker">Permission required · exec</div>
+              <p class="q" id="ask2">Run the workspace tests on devbox</p>
+              <pre>cargo test --workspace -- --nocapture</pre>
+              <p class="paused">Loop paused · question card waits for your decision</p>
+              <div class="keys">
+                <button class="keybtn primary" type="button"><kbd>↵</kbd>Allow once</button>
+                <button class="keybtn" type="button"><kbd>A</kbd>Always allow for Engineer</button>
+                <button class="keybtn" type="button"><kbd>Esc</kbd>Deny</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="row">
+          <span class="ts">09:15:40</span>
+          <span class="src bot">scout</span>
+          <div class="txt">
+            <div class="stream">Caterva bus limits: reading the design notes on depth, turns and per-pair rate</div>
+            <div class="auditnote">work · “Caterva bus limits — sources” · 1:12 elapsed · provider retry 2/3 (429)</div>
+          </div>
+        </div>
+
+      </section>
+
+      <form class="composer" onsubmit="return false">
+        <span class="prompt" aria-hidden="true">engineer ›</span>
+        <label for="cmd" style="position:absolute;left:-9999px">Message Engineer</label>
+        <input id="cmd" type="text" placeholder="Message Engineer… (recorded in this chat session)">
+        <button class="send" type="submit">Send</button>
+      </form>
+    </main>
+  </div>
+
+  <footer class="status">
+    <span class="item"><span class="dot"></span>daemon ok</span>
+    <span class="item"><span class="dot warn"></span>1 awaiting decision</span>
+    <span class="item">2 works running</span>
+    <div class="right">
+      <span>db ~/.local/state/chepi/chepi.db</span>
+      <span>tailnet · bearer token</span>
+    </div>
+  </footer>
+</div>
+
+<script>
+  document.querySelectorAll('.toolbtn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var out = document.getElementById(btn.getAttribute('aria-controls'));
+      var open = btn.getAttribute('aria-expanded') === 'true';
+      btn.setAttribute('aria-expanded', String(!open));
+      btn.querySelector('.car').textContent = open ? '▸' : '▾';
+      if (open) { out.removeAttribute('data-open'); } else { out.setAttribute('data-open', ''); }
+    });
+  });
+  document.querySelectorAll('.tab').forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      document.querySelectorAll('.tab').forEach(function (t) { t.setAttribute('aria-selected', 'false'); });
+      tab.setAttribute('aria-selected', 'true');
+    });
+  });
+</script>
+</body>
+</html>
