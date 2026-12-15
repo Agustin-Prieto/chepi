@@ -3,6 +3,7 @@
 //! dependency enters through a port implemented in an adapter crate.
 
 pub mod computer;
+pub mod events;
 pub mod fakes;
 pub mod ingress;
 pub mod provider;
