@@ -67,18 +67,18 @@ the mapping is testable without SSE (a `Vec<Event>` sink).
 
 ## Tasks
 
-- [ ] T1 — S2 — engine.rs: Bot → Agent builder (persona+instructions prompt,
-  enabled tools, MockModel seam) with tests
-- [ ] T2 — S4 — tools.rs: chepi tools (fs read/write/list, exec) bound to the
-  Computer port with tests against FakeComputer
-- [ ] T3 — S3 — permissions.rs: auto/ask/deny → InterventionHandler with
-  Question/Decision channel tests
-- [ ] T4 — S5 — audit hook: tool calls → AuditEntry sink, with tests
-- [ ] T5 — S7 — stream.rs: AgentStreamEvent → chepi events, with tests
-- [ ] T6 — S6 — session.rs: SessionManager over an in-memory Storage, with
-  resume tests
-- [ ] T7 — S1 — end-to-end integration test: MockModel script → Question →
-  Decision → tool over Computer::Local → result + audit + events
+- [x] T1 — S2 — engine.rs: Bot → Agent builder (persona+instructions prompt,
+  enabled tools, MockModel seam) with tests — 6088452
+- [x] T2 — S4 — tools.rs: chepi tools (fs read/write/list, exec) bound to the
+  Computer port with tests against FakeComputer — 6088452
+- [x] T3 — S3 — permissions.rs: auto/ask/deny → InterventionHandler with
+  Question/Decision channel tests — 6088452
+- [x] T4 — S5 — audit hook: tool calls → AuditEntry sink, with tests — 6088452
+- [x] T5 — S7 — stream.rs: AgentStreamEvent → chepi events, with tests — 6088452
+- [x] T6 — S6 — session.rs: SessionManager over an in-memory Storage, with
+  resume tests — 6088452
+- [x] T7 — S1 — end-to-end integration test: MockModel script → Question →
+  Decision → tool over Computer::Local → result + audit + events — 6088452
 
 ## Log
 
@@ -88,3 +88,19 @@ the mapping is testable without SSE (a `Vec<Event>` sink).
   `spike/strands-runtime`; strands 0.1 pinned as the engine, 0.x churn
   accepted (design.md §6 "Dependency risk accepted").
 - L3 (feature branch): `feat/strands-runtime` off `feat/workspace-skeleton`.
+- L4 (evidence): worker `mxotsn49-3-p5n5` implemented T1–T7; parent re-ran
+  `cargo test --workspace`: chepi-core 18, chepi-port 7, chepi-runtime 31+1,
+  0 failed, 0 warnings. Scratch dirs from the worker (/tmp/chepi-runtime-green,
+  /tmp/hookcheck) deleted by the parent.
+- L5 (commits): 1cbb868 core/port seams (Bot.instructions, Question.tool,
+  Computer: Send+Sync, FakeComputer Mutex internals, events::RuntimeEvent);
+  6088452 chepi-runtime bindings (engine/tools/permissions/audit/stream/session
+  + e2e).
+- L6 (decision): `chepi_port::AgentRuntime` is deliberately NOT implemented —
+  the sync port cannot express an async loop that suspends on a Question;
+  entry point is the `StrandsRuntime` builder. The daemon step must either use
+  it directly or grow an async port shape.
+- L7 (flag): deny-bound tools stay registered and are blocked by the gate with
+  a model-visible reason; core `PermissionPolicy::Deny` doc reads stricter
+  ("not available"). Owner may later prefer registry-exclusion; current
+  behavior is tested and pinned.
