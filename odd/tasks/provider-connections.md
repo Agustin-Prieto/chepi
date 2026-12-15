@@ -61,17 +61,17 @@ the brain's params.
 
 ## Tasks
 
-- [ ] T1 — S3 — `KeySource` port in chepi-port (keychain via `keyring`,
-  `0600` file fallback) with fakes; no credential in Debug/logs, with tests
-- [ ] T2 — S2 — chepi-provider: connection record → `strands` Model
+- [x] T1 — S3 — `KeySource` port in chepi-port (keychain via `keyring`,
+  `0600` file fallback) with fakes; no credential in Debug/logs, with tests — ae103f4
+- [x] T2 — S2 — chepi-provider: connection record → `strands` Model
   (OpenRouter/OpenAI-compatible via `openai` feature, Chat + base_url;
-  Anthropic feature) with rejection tests for unmapped types
-- [ ] T3 — S6 — Brain → configured Model (model id, temperature, max_tokens
-  from brain params) with tests
-- [ ] T4 — S4 — recorded-fixture tests for the OpenRouter request shape
-  (URL, auth header presence, body), no network
-- [ ] T5 — S1, S5 — integration: scripted local HTTP responder → connection
-  → Model → StrandsRuntime → chepi events with real deltas asserted
+  Anthropic feature) with rejection tests for unmapped types — f325fe0
+- [x] T3 — S6 — Brain → configured Model (model id, temperature, max_tokens
+  from brain params) with tests — f325fe0
+- [x] T4 — S4 — recorded-fixture tests for the OpenRouter request shape
+  (URL, auth header presence, body), no network — f325fe0
+- [x] T5 — S1, S5 — integration: scripted local HTTP responder → connection
+  → Model → StrandsRuntime → chepi events with real deltas asserted — f325fe0
 - [ ] T6 — S1 — first real conversation over OpenRouter (needs the owner's
   key in the keychain; `#[ignore]` live test that runs when the key exists)
 
@@ -84,3 +84,13 @@ the brain's params.
   keychain.
 - L3 (feature branch): `feat/provider-connections` off `main` (after PRs
   #1–#3 merged: steps 1–2 in main).
+- L4 (evidence): worker `mxpa704s-4-j9on` implemented T1–T5; parent re-ran
+  `cargo test --workspace` → 78 passed, 0 failed, 1 ignored (live), 0
+  warnings. Commits ae103f4 (core/port seams) and f325fe0 (provider).
+  Review of the docs commit 297e09d: approved, tier low, no lenses
+  (non-executable).
+- L5 (deviation, disclosed): T1's tests were written together with the
+  implementation — no RED run observed for keys.rs, only GREEN (16/16).
+- L6 (open): T6 blocked on the owner installing the OpenRouter key in the
+  OS keychain (service "openrouter", account "default"); then run
+  `cargo test -p chepi-provider --test live_openrouter -- --ignored --nocapture`.
