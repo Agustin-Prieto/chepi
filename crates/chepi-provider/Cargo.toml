@@ -4,3 +4,11 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+chepi-core = { path = "../chepi-core" }
+chepi-port = { path = "../chepi-port" }
+strands = { workspace = true, features = ["openai", "anthropic"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+chepi-runtime = { path = "../chepi-runtime" }
+tokio.workspace = true
