@@ -48,11 +48,18 @@ pub fn install(
 }
 
 /// The tool input as bounded JSON: enough to know what ran, never unbounded.
+/// Cuts at a character boundary: `String::truncate` would panic when the
+/// limit splits a multi-byte UTF-8 character, and the audit hook runs on
+/// every tool call.
 pub fn args_summary(input: &JsonValue) -> String {
     let mut summary = serde_json::to_string(input).unwrap_or_else(|_| "<unserializable>".into());
     const LIMIT: usize = 200;
     if summary.len() > LIMIT {
-        summary.truncate(LIMIT);
+        let mut end = LIMIT;
+        while !summary.is_char_boundary(end) {
+            end -= 1;
+        }
+        summary.truncate(end);
         summary.push('…');
     }
     summary
@@ -201,5 +208,21 @@ mod tests {
         assert!(summary.chars().count() <= 201, "len: {}", summary.len());
         assert!(summary.ends_with('…'));
         assert_eq!(args_summary(&json!({"a": 1})), r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn args_summary_never_splits_a_multibyte_character() {
+        // R4-1: a summary cut at a fixed byte offset can land inside a
+        // multi-byte UTF-8 character and panic; the cut must move back to a
+        // character boundary.
+        let input = json!({"text": "é".repeat(200)});
+        let summary = args_summary(&input);
+        assert!(summary.chars().count() <= 201);
+        assert!(summary.ends_with('…'));
+        // The emoji case: 4-byte characters at the boundary.
+        let input = json!({"text": "🎉".repeat(200)});
+        let summary = args_summary(&input);
+        assert!(summary.chars().count() <= 201);
+        assert!(summary.ends_with('…'));
     }
 }
