@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 chepi-core = { path = "../chepi-core" }
+keyring.workspace = true

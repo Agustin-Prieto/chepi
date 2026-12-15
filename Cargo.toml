@@ -18,9 +18,12 @@ edition = "2024"
 
 [workspace.dependencies]
 # Pinned exactly (design §6, "Dependency risk accepted"): 0.x churn accepted,
-# small migrations budgeted. No provider features yet: step 2 runs on the
-# model seam (MockModel in tests) and needs none.
+# small migrations budgeted. Step 3 opts chepi-provider into the `openai`
+# and `anthropic` provider features (additive across the workspace).
 strands = { version = "0.1.0", default-features = false }
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "sync", "time"] }
 futures = "0.3.34"
 serde_json = "1.0.157"
+# Credentials live in the OS keychain (design §8); default features give the
+# secret-service store on Linux and the native stores on macOS/Windows.
+keyring = "4.2.0"

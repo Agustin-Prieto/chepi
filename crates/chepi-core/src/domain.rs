@@ -1,6 +1,7 @@
-//! Domain types: bots, catervas, brains, computers, tools, triggers,
-//! sessions, works, questions, usage and audit. Pure data and derived
-//! status only — no IO, no clocks (times are passed in as parameters).
+//! Domain types: bots, catervas, brains, provider connections, computers,
+//! tools, triggers, sessions, works, questions, usage and audit. Pure data
+//! and derived status only — no IO, no clocks (times are passed in as
+//! parameters).
 
 use std::path::PathBuf;
 
@@ -9,7 +10,9 @@ use crate::ids::{
 };
 
 /// A personal agent: persona + brain + runtime + computer + tools + peers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// (`Eq` was dropped when brains gained float params — `PartialEq` still
+/// compares them exactly.)
+#[derive(Debug, Clone, PartialEq)]
 pub struct Bot {
     pub id: BotId,
     pub name: String,
@@ -61,10 +64,49 @@ impl BotStatus {
 }
 
 /// The bot's brain: a provider connection + a model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Brain {
     pub connection: ConnectionId,
     pub model: String,
+    /// Generation params the brain pins on the model (design §6: the brain
+    /// decides the model). Credential-free; no credential ever lives here.
+    pub params: BrainParams,
+}
+
+/// Which provider a connection talks to (design §8). Never carries a
+/// credential: keys are read through the `KeySource` port at call time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionKind {
+    /// openrouter.ai, over the OpenAI Chat Completions protocol.
+    OpenRouter,
+    /// Any OpenAI-compatible endpoint at `base_url` (Nan, if it is one,
+    /// enters here with zero new code).
+    OpenAiCompatible {
+        base_url: String,
+    },
+    /// The Anthropic API.
+    Anthropic,
+    /// A provider no shipped adapter covers yet (Google, a runtime, …).
+    Unmapped(String),
+}
+
+/// A stored provider connection (design §8): what it talks to and where
+/// its credential lives. Never carries the credential itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderConnection {
+    pub id: ConnectionId,
+    pub kind: ConnectionKind,
+    /// Human-facing name, shown in the model pickers.
+    pub label: String,
+    /// The account the credential is stored under (keychain or key file).
+    pub account: String,
+}
+
+/// Generation params a brain pins on its model.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BrainParams {
+    pub temperature: Option<f64>,
+    pub max_tokens: Option<u64>,
 }
 
 /// Who runs the agent loop: chepi's own harness by default; delegation to an
