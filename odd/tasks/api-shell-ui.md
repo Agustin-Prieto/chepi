@@ -64,7 +64,7 @@ Numbered from design.md, quoted verbatim where they are this step's contract.
   — worker mxqhqaje — 22464e4
 - [x] T4 — S6 — e2e: daemon with all fakes — API → core → runtime → SSE
   — inline — HEAD
-- [ ] T5 — S7 — live chat in the browser (Nan) — inline with the owner
+- [x] T5 — S7 — live chat in the browser (Nan) — inline with the owner
 
 ## Log
 
