@@ -139,3 +139,10 @@ Numbered from design.md, quoted verbatim where they are this step's contract.
   no single-instance guard on the state dir, constant_time_eq comment
   overclaims, ?token= percent-decoding, PATCH partial brain wipe,
   tools non-array silent empty). All follow-ups, none blocking.
+- L9 (evidence): T5 live run — daemon (release build) on 127.0.0.1:8787,
+  tailscale serve → https://devbox.tail847dc8.ts.net/. Nan connection
+  (openai_compatible, api.nan.builders/v1, account default) created via
+  POST /api/connections; bot "engineer" (glm5.3-flash) via POST /api/bots;
+  POST /api/bots/engineer/chat through the production wiring (FileKeySource
+  fallback key) returned a real Spanish reply. SPA served at / (title
+  chepi); ?token= bootstrap URL handed to the owner for the browser.
