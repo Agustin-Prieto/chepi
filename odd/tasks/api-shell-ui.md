@@ -53,15 +53,15 @@ Numbered from design.md, quoted verbatim where they are this step's contract.
 
 ## Tasks
 
-- [ ] T1 — S1 — chepi-store: WAL sqlite, versioned migrations for the 11
+- [x] T1 — S1 — chepi-store: WAL sqlite, versioned migrations for the 11
   tables, repos over chepi-core types, JSONL transcript writer under the
-  state dir, `running` derived — worker — commit
+  state dir, `running` derived — worker mxqhqaj5 — de37335
 - [ ] T2 — S2,S3 — chepi-daemon: axum, bearer-token auth, REST surface,
   SSE hub with the 10 events, wiring store+runtime+provider+questions;
   tests with all fakes — worker — commit
-- [ ] T3 — S4,S5 — SPA in `crates/chepi-daemon/ui`: Vite+Svelte+TS, shell
+- [x] T3 — S4,S5 — SPA in `crates/chepi-daemon/ui`: Vite+Svelte+TS, shell
   per `01-caterva-rail`, chat+timeline, create bot, model picker, drawer
-  — worker — commit
+  — worker mxqhqaje — 22464e4
 - [ ] T4 — S6 — e2e: daemon with all fakes — API → core → runtime → SSE
   — commit
 - [ ] T5 — S7 — live chat in the browser (Nan) — inline with the owner
@@ -78,3 +78,9 @@ Numbered from design.md, quoted verbatim where they are this step's contract.
   Nan OpenAI-compatible key at
   `~/.local/state/chepi/keys/openai-compatible/default` (0600).
 - L3 (branch): `feat/api-shell-ui` off `main` (14a5276).
+- L4 (evidence): workers landed T1 and T3. T1 store (de37335): 17
+  offline tests, migration idempotency, no key material in the DB,
+  questions open→answered matching runtime's Decision. T3 SPA
+  (22464e4): npm run build + svelte-check 0/0, dist/ gitignored
+  (daemon will serve the build from a configured dir). Parent re-ran
+  the suite: 96 passed, 0 failed, 2 ignored, 0 warnings.
