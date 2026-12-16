@@ -84,3 +84,24 @@ Numbered from design.md, quoted verbatim where they are this step's contract.
   (22464e4): npm run build + svelte-check 0/0, dist/ gitignored
   (daemon will serve the build from a configured dir). Parent re-ran
   the suite: 96 passed, 0 failed, 2 ignored, 0 warnings.
+- L5 (evidence): T1+T3 exceeded the reviewer context budget as one
+  candidate (lens_context_budget_exceeded); reviewed as two chained
+  slices. Store slice (lineage review-ff06a4f6b33ae57a, lenses
+  risk+reliability): APPROVED; advisories — no busy_timeout on the
+  sqlite connection (two writers race to a busy error), migration
+  runner has no ROLLBACK on the error path, answer_question can
+  overwrite an already-answered decision (no `decision IS NULL`
+  guard), transcript JSONL append and DB line-count bump can drift on
+  crash/retry, HOME fallback to cwd for the state dir, list_works
+  orders by TEXT id (lexicographic, not creation order), several
+  error paths untested. SPA slice (lineage review-fff05af22cccd7c5,
+  lenses risk+reliability): APPROVED; advisories — ?token= adoption
+  persists unconditionally (shared-link token clobber), 401 SSE retry
+  loop at fixed 1s (no backoff while the prompt is open), SSE parser
+  splits on \n\n only (CRLF-framed events never applied), sync reply +
+  first delta can duplicate content, failed chat send renders as
+  delivered (lastError never shown on the chat surface), autoscroll
+  keys on entries.length only (stops tracking during streaming), no
+  request timeout (sending stuck forever on a hang), instruction byte
+  cap shown but not enforced client-side, no UI tests (T4 covers e2e),
+  tool status cast unvalidated. All non-blocking; disposition: follow-ups.
