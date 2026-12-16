@@ -4,3 +4,10 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+chepi-core = { path = "../chepi-core" }
+# Bundled: SQLite is compiled from source, no system dependency (design §7).
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+rusqlite = { version = "0.44.0", features = ["bundled"] }
