@@ -62,8 +62,8 @@ Numbered from design.md, quoted verbatim where they are this step's contract.
 - [x] T3 — S4,S5 — SPA in `crates/chepi-daemon/ui`: Vite+Svelte+TS, shell
   per `01-caterva-rail`, chat+timeline, create bot, model picker, drawer
   — worker mxqhqaje — 22464e4
-- [ ] T4 — S6 — e2e: daemon with all fakes — API → core → runtime → SSE
-  — commit
+- [x] T4 — S6 — e2e: daemon with all fakes — API → core → runtime → SSE
+  — inline — HEAD
 - [ ] T5 — S7 — live chat in the browser (Nan) — inline with the owner
 
 ## Log
