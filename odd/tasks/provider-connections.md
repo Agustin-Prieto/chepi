@@ -101,3 +101,12 @@ the brain's params.
   the owner at `~/.local/state/chepi/keys/openai-compatible/default` (0600).
   The OpenRouter live test stays for whenever an OpenRouter key exists.
   `cargo test --workspace` with T6: 79 passed, 0 failed, 2 ignored, 0 warnings.
+- L7 (evidence): T6 delta (89bddbe + d07eae3) reviewed natively
+  (lineage review-68fff407a2cb3363, escalated item 2, lenses
+  risk+reliability): approved, authority burned. Non-blocking advisory
+  findings, later work: (1) skip guard treats every key-read error as
+  "not installed" — a 0600-permission or I/O failure reads as a benign
+  skip; (2) HOME unwrap panics bare in an env without HOME; (3) turn
+  unwraps give opaque panics instead of turn-numbered assertions;
+  (4) CHEPI_LIVE_BASE_URL sends the credential wherever the env names
+  (harmless today: #[ignore]d, same user owns the key and the env).
