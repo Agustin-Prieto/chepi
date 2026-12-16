@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
 use chepi_core::domain::{ToolBinding, Work, WorkStatus};
@@ -11,6 +12,7 @@ use chepi_core::ids::{BotId, WorkId};
 
 use crate::computer::{Computer, ComputerError, ExecOutcome};
 use crate::ingress::{Ingress, IngressError, WebhookEvent};
+use crate::keys::{KeyError, KeySource};
 use crate::provider::{Provider, ProviderError, ProviderMessage, ProviderReply};
 use crate::runtime::{AgentRuntime, RuntimeError};
 use crate::tools::{ToolDescriptor, ToolSource};
@@ -225,6 +227,70 @@ impl ToolSource for FakeToolSource {
     }
 }
 
+/// An in-memory key source: seeded keys, recorded writes. `Debug` output
+/// never carries a key.
+#[derive(Default)]
+pub struct FakeKeySource {
+    keys: Mutex<HashMap<(String, String), String>>,
+}
+
+impl FakeKeySource {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Seeds one key (test setup, not the port).
+    pub fn with_key(self, service: &str, account: &str, key: &str) -> Self {
+        self.keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                (service.to_string(), account.to_string()),
+                key.to_string(),
+            );
+        self
+    }
+
+    /// The key currently stored, for test assertions.
+    pub fn stored(&self, service: &str, account: &str) -> Option<String> {
+        self.keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(service.to_string(), account.to_string()))
+            .cloned()
+    }
+}
+
+impl fmt::Debug for FakeKeySource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FakeKeySource(<redacted>)")
+    }
+}
+
+impl KeySource for FakeKeySource {
+    fn get(&self, service: &str, account: &str) -> Result<String, KeyError> {
+        self.keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(service.to_string(), account.to_string()))
+            .cloned()
+            .ok_or_else(|| KeyError {
+                message: format!("no key for \"{service}\"/\"{account}\""),
+            })
+    }
+
+    fn set(&self, service: &str, account: &str, key: &str) -> Result<(), KeyError> {
+        self.keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                (service.to_string(), account.to_string()),
+                key.to_string(),
+            );
+        Ok(())
+    }
+}
+
 /// Convenience: a running work for tests.
 pub fn running_work(id: &str, bot: &str) -> Work {
     Work {
@@ -246,6 +312,28 @@ mod tests {
             text: "hello".to_string(),
         }];
         p.complete("model-x", &messages).map(|r| r.text)
+    }
+
+    #[test]
+    fn fake_key_source_round_trips_keys() {
+        let source = FakeKeySource::new().with_key("openrouter", "default", "sk-or-test");
+        let source: &dyn KeySource = &source;
+        assert_eq!(source.get("openrouter", "default").unwrap(), "sk-or-test");
+        source.set("anthropic", "default", "sk-ant-test").unwrap();
+        assert_eq!(source.get("anthropic", "default").unwrap(), "sk-ant-test");
+    }
+
+    #[test]
+    fn fake_key_source_reports_missing_keys() {
+        let source = FakeKeySource::new();
+        let error = source.get("openrouter", "default").unwrap_err();
+        assert!(error.message.contains("no key for"), "{}", error.message);
+    }
+
+    #[test]
+    fn fake_key_source_debug_never_carries_a_key() {
+        let source = FakeKeySource::new().with_key("openrouter", "default", "sk-or-very-secret");
+        assert!(!format!("{source:?}").contains("sk-or-very-secret"));
     }
 
     #[test]

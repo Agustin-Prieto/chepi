@@ -6,6 +6,7 @@ pub mod computer;
 pub mod events;
 pub mod fakes;
 pub mod ingress;
+pub mod keys;
 pub mod provider;
 pub mod runtime;
 pub mod tools;
