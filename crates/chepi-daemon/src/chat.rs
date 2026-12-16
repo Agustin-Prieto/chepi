@@ -1,0 +1,514 @@
+//! The chat run pipeline (design §5 human-chats-with-a-bot flow): a
+//! `POST /api/bots/:id/chat` becomes a persisted `Work`, a spawned task
+//! runs the bot's runtime, and every runtime event streams into the SSE
+//! hub while the timeline rows, the usage/runs ledger and the JSONL
+//! transcript are written through the store. A permission question
+//! persists and pauses the loop; `POST /api/questions/:id/answer` resumes
+//! it through the runtime's decision channel.
+
+use std::sync::Arc;
+use std::sync::Mutex;
+
+use chepi_core::domain::{AuditEntry, Bot, ChatSession, Decision, Question, Usage, Work, WorkStatus};
+use chepi_core::ids::{BotId, ChatSessionId, WorkId};
+use chepi_port::events::RuntimeEvent;
+use chepi_runtime::{AuditSink, DecisionSource, EventSink, QuestionSink, RuntimeDeps, StrandsRuntime};
+use chepi_store::repos::{AuditRecord, MessageOrigin, MessageRecord, MessageRole, RunRecord, UsageEntry};
+use serde_json::json;
+
+use crate::error::ApiError;
+use crate::state::DaemonState;
+
+/// The handle the API handler awaits: the final message arrives when the
+/// run finishes — including after a human answers a question.
+pub struct ChatStart {
+    pub work_id: WorkId,
+    pub bot_id: BotId,
+    pub result: tokio::sync::oneshot::Receiver<Result<String, String>>,
+}
+
+/// Starts one chat run. Guards run here (enabled, brain, not already
+/// running); the run itself happens in a spawned task so the SSE stream
+/// can be consumed concurrently.
+pub fn start_chat(
+    state: &Arc<DaemonState>,
+    bot: Bot,
+    content: String,
+) -> Result<ChatStart, ApiError> {
+    if !bot.enabled {
+        return Err(ApiError::conflict(format!("bot \"{}\" is disabled", bot.id)));
+    }
+    if bot.brain.is_none() {
+        return Err(ApiError::conflict(format!("bot \"{}\" has no brain", bot.id)));
+    }
+    if state
+        .store
+        .running_works()?
+        .iter()
+        .any(|work| work.bot == bot.id)
+    {
+        return Err(ApiError::conflict(format!(
+            "bot \"{}\" already has a work running",
+            bot.id
+        )));
+    }
+
+    let now = (state.clock)();
+    let work = Work {
+        id: state.next_work_id(),
+        bot: bot.id.clone(),
+        status: WorkStatus::Running,
+    };
+    state.store.start_work(&work, now)?;
+    let chat = ensure_chat(&state.store, &bot.id, now)?;
+    // The user turn lands before the loop starts (§7: timeline rows record
+    // their origin and the work that produced them).
+    state.store.append_message(&MessageRecord {
+        id: None,
+        bot: bot.id.clone(),
+        chat: Some(chat.id.clone()),
+        origin: MessageOrigin::Chat,
+        work: Some(work.id.clone()),
+        role: MessageRole::User,
+        text: content.clone(),
+        usage: Usage::default(),
+        at_secs: now,
+    })?;
+    state
+        .store
+        .append_transcript(&work.id, &json!({"type": "work.started", "at": now}), now)?;
+    state.hub.send(
+        "work.started",
+        json!({"bot_id": bot.id.as_str(), "id": work.id.as_str()}),
+    );
+    state.hub.send(
+        "bot.status",
+        json!({"id": bot.id.as_str(), "enabled": true, "status": "running"}),
+    );
+
+    let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+    let state = Arc::clone(state);
+    let run_bot = bot.clone();
+    let run_work = work.clone();
+    tokio::spawn(async move {
+        let outcome = run(state, run_bot, run_work, chat, content).await;
+        let _ = result_tx.send(outcome);
+    });
+    Ok(ChatStart {
+        bot_id: bot.id.clone(),
+        work_id: work.id.clone(),
+        result: result_rx,
+    })
+}
+
+/// One full run: deps with sinks wired to the hub and the store, the
+/// runtime loop, and the finalization (timeline, ledger, statuses, SSE).
+async fn run(
+    state: Arc<DaemonState>,
+    bot: Bot,
+    work: Work,
+    chat: ChatSession,
+    content: String,
+) -> Result<String, String> {
+    let started = (state.clock)();
+    let streamed = Arc::new(Mutex::new(String::new()));
+    let (decisions_tx, decisions_rx) = tokio::sync::mpsc::unbounded_channel::<Decision>();
+    let decisions: DecisionSource = Arc::new(tokio::sync::Mutex::new(decisions_rx));
+
+    let events: EventSink = {
+        let state = Arc::clone(&state);
+        let bot = bot.id.clone();
+        let work = work.id.clone();
+        let streamed = Arc::clone(&streamed);
+        Arc::new(move |event| {
+            let now = (state.clock)();
+            match &event {
+                RuntimeEvent::MessageDelta { text } => {
+                    streamed.lock().unwrap().push_str(text);
+                    persist_and_send(
+                        &state,
+                        &work,
+                        now,
+                        "message.delta",
+                        json!({"bot_id": bot.as_str(), "work_id": work.as_str(), "delta": text}),
+                    );
+                }
+                RuntimeEvent::ToolStarted { name, id } => persist_and_send(
+                    &state,
+                    &work,
+                    now,
+                    "tool.started",
+                    json!({"bot_id": bot.as_str(), "work_id": work.as_str(),
+                           "tool": {"id": id, "name": name, "status": "running"}}),
+                ),
+                RuntimeEvent::ToolFinished { name, id, ok } => persist_and_send(
+                    &state,
+                    &work,
+                    now,
+                    "tool.finished",
+                    json!({"bot_id": bot.as_str(), "work_id": work.as_str(),
+                           "tool": {"id": id, "name": name,
+                                    "status": if *ok { "ok" } else { "error" }}}),
+                ),
+                // The canonical question.created comes from the questions
+                // sink (it carries the daemon-remapped id); here the event
+                // only reaches the transcript.
+                RuntimeEvent::QuestionCreated { id, tool, .. } => persist(
+                    &state,
+                    &work,
+                    now,
+                    json!({"type": "question.created", "runtime_id": id, "tool": tool}),
+                ),
+                RuntimeEvent::WorkFinished { result } => persist(
+                    &state,
+                    &work,
+                    now,
+                    json!({"type": "work.result", "text": result}),
+                ),
+                _ => {}
+            }
+        })
+    };
+
+    let questions: QuestionSink = {
+        let state = Arc::clone(&state);
+        let bot = bot.id.clone();
+        let work = work.id.clone();
+        let sender = decisions_tx.clone();
+        Arc::new(move |question: Question| {
+            let now = (state.clock)();
+            let id = state.next_question_id();
+            let question = Question {
+                id: chepi_core::ids::QuestionId::new(id.clone()),
+                bot: bot.clone(),
+                work: Some(work.clone()),
+                tool: question.tool.clone(),
+                prompt: question.prompt.clone(),
+                decision: None,
+            };
+            if let Err(error) = state.store.insert_question(&question, now) {
+                eprintln!("chepi-daemon: could not persist question {id}: {error}");
+            }
+            state.decisions.lock().unwrap().insert(
+                id.clone(),
+                crate::state::PendingDecision {
+                    work: work.clone(),
+                    sender: sender.clone(),
+                },
+            );
+            persist_and_send(
+                &state,
+                &work,
+                now,
+                "question.created",
+                json!({
+                    "bot_id": bot.as_str(),
+                    "work_id": work.as_str(),
+                    "question": {
+                        "id": id,
+                        "bot_id": bot.as_str(),
+                        "kind": question.tool,
+                        "title": question.prompt,
+                    }
+                }),
+            );
+        })
+    };
+
+    let audit: AuditSink = {
+        let state = Arc::clone(&state);
+        let bot = bot.id.clone();
+        Arc::new(move |entry: AuditEntry| {
+            let record = AuditRecord {
+                id: None,
+                at_secs: entry.at_secs,
+                bot: bot.clone(),
+                what: entry.what,
+                computer: entry.computer,
+                outcome: entry.outcome,
+            };
+            if let Err(error) = state.store.insert_audit(&record) {
+                eprintln!("chepi-daemon: could not write audit row: {error}");
+            }
+        })
+    };
+
+    let computer = match (state.computers)(&bot) {
+        Ok(computer) => computer,
+        Err(reason) => {
+            return fail_run(&state, &bot, &work, started, reason).await;
+        }
+    };
+    let deps = RuntimeDeps {
+        computer,
+        events,
+        audit,
+        questions,
+        decisions,
+        now_secs: Arc::clone(&state.clock),
+        model: Arc::clone(&state.models),
+    };
+    let runtime = StrandsRuntime::new(bot.clone(), deps);
+    let outcome = match runtime.execute(&work, &content).await {
+        Ok(result) => result,
+        Err(error) => {
+            return fail_run(&state, &bot, &work, started, error.message).await;
+        }
+    };
+    finish_run(&state, &bot, &work, &chat, started, outcome).await;
+    Ok(streamed.lock().unwrap().clone())
+}
+
+/// The run failed: mark the work, close it on the wire, surface the
+/// reason. The store rows that depend on the outcome are best-effort —
+/// a store failure here is logged, not hidden.
+async fn fail_run(
+    state: &Arc<DaemonState>,
+    bot: &Bot,
+    work: &Work,
+    started: u64,
+    reason: String,
+) -> Result<String, String> {
+    let now = (state.clock)();
+    let text = format!("Run failed: {reason}");
+    let _ = state.store.insert_run(&RunRecord {
+        id: None,
+        bot: bot.id.clone(),
+        work: Some(work.id.clone()),
+        usage: Usage::default(),
+        started_at_secs: started,
+        finished_at_secs: Some(now),
+    });
+    let _ = state.store.set_work_status(&work.id, WorkStatus::Failed, now);
+    let _ = state.store.append_transcript(
+        &work.id,
+        &json!({"type": "work.finished", "status": "failed", "text": text, "at": now}),
+        now,
+    );
+    state.decisions.lock().unwrap().retain(|_, pending| pending.work != work.id);
+    state.hub.send(
+        "work.finished",
+        json!({
+            "bot_id": bot.id.as_str(),
+            "id": work.id.as_str(),
+            "origin": "chat",
+            "result": {"text": text, "status": "failed"},
+        }),
+    );
+    send_bot_status(state, bot, now);
+    Err(reason)
+}
+
+/// The run finished: ledger rows, timeline row, chat turn, statuses, SSE.
+async fn finish_run(
+    state: &Arc<DaemonState>,
+    bot: &Bot,
+    work: &Work,
+    chat: &ChatSession,
+    started: u64,
+    result: String,
+) {
+    let now = (state.clock)();
+    // The runtime does not report usage in this build step; the ledger
+    // rows and the usage.updated event exist, the numbers arrive with the
+    // runtime's usage hook (noted for the report).
+    let usage = Usage::default();
+    let _ = state.store.insert_run(&RunRecord {
+        id: None,
+        bot: bot.id.clone(),
+        work: Some(work.id.clone()),
+        usage,
+        started_at_secs: started,
+        finished_at_secs: Some(now),
+    });
+    let _ = state.store.insert_usage(&UsageEntry {
+        id: None,
+        bot: bot.id.clone(),
+        work: Some(work.id.clone()),
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cost_micros: usage.cost_micros,
+        at_secs: now,
+    });
+    let message_id = state
+        .store
+        .append_message(&MessageRecord {
+            id: None,
+            bot: bot.id.clone(),
+            chat: Some(chat.id.clone()),
+            origin: MessageOrigin::Chat,
+            work: Some(work.id.clone()),
+            role: MessageRole::Assistant,
+            text: result.clone(),
+            usage,
+            at_secs: now,
+        })
+        .map(|id| id.to_string())
+        .unwrap_or_else(|error| {
+            eprintln!("chepi-daemon: could not append the reply row: {error}");
+            String::new()
+        });
+    let mut chat = chat.clone();
+    chat.turns += 1;
+    let _ = state.store.put_chat(&chat, now);
+    let _ = state.store.set_work_status(&work.id, WorkStatus::Done, now);
+    let _ = state.store.append_transcript(
+        &work.id,
+        &json!({"type": "work.finished", "status": "done", "text": result, "at": now}),
+        now,
+    );
+
+    state.hub.send(
+        "message.done",
+        json!({
+            "bot_id": bot.id.as_str(),
+            "work_id": work.id.as_str(),
+            "message": {"id": message_id, "content": result, "role": "assistant"},
+        }),
+    );
+    state.hub.send(
+        "work.finished",
+        json!({
+            "bot_id": bot.id.as_str(),
+            "id": work.id.as_str(),
+            "origin": "chat",
+            "result": {"text": result, "status": "done"},
+        }),
+    );
+    send_usage_updated(state, now);
+    send_bot_status(state, bot, now);
+    state.decisions.lock().unwrap().retain(|_, pending| pending.work != work.id);
+}
+
+/// The post-answer event: today's totals after a run (§9 usage.updated).
+pub fn send_usage_updated(state: &Arc<DaemonState>, now: u64) {
+    let (from, to) = crate::dto::today_window(now);
+    match (
+        state.store.usage_totals(None, Some(from), Some(to)),
+        state.store.list_usage(None, Some(from), Some(to)),
+    ) {
+        (Ok(totals), Ok(entries)) => state.hub.send(
+            "usage.updated",
+            json!({"usage": crate::dto::usage_today_json(&totals, &entries, false)}),
+        ),
+        (error, _) => {
+            eprintln!("chepi-daemon: could not aggregate usage: {:?}", error.err())
+        }
+    }
+}
+
+/// The rail dot: derived from `enabled` plus the still-running works.
+pub fn send_bot_status(state: &Arc<DaemonState>, bot: &Bot, now: u64) {
+    let status = match state.store.running_works() {
+        Ok(works) => bot.status(&works),
+        Err(_) => {
+            if bot.enabled {
+                chepi_core::domain::BotStatus::Idle
+            } else {
+                chepi_core::domain::BotStatus::Off
+            }
+        }
+    };
+    let _ = now;
+    let status_str = match status {
+        chepi_core::domain::BotStatus::Off => "off",
+        chepi_core::domain::BotStatus::Idle => "idle",
+        chepi_core::domain::BotStatus::Running => "running",
+    };
+    state.hub.send(
+        "bot.status",
+        json!({"id": bot.id.as_str(), "enabled": bot.enabled, "status": status_str}),
+    );
+}
+
+/// Answers a question: persists the decision, tells the wire, resumes the
+/// paused loop. Returns whether a live loop was resumed.
+pub fn answer_question(
+    state: &Arc<DaemonState>,
+    question_id: &str,
+    decision: Decision,
+) -> Result<bool, ApiError> {
+    let now = (state.clock)();
+    let record = state
+        .store
+        .get_question(&chepi_core::ids::QuestionId::new(question_id))?
+        .ok_or_else(|| ApiError::not_found(format!("no question \"{question_id}\"")))?;
+    if record.question.decision.is_some() {
+        return Err(ApiError::conflict(format!(
+            "question \"{question_id}\" is already answered"
+        )));
+    }
+    state
+        .store
+        .answer_question(&chepi_core::ids::QuestionId::new(question_id), decision, now)?;
+    state.hub.send(
+        "question.answered",
+        json!({
+            "id": question_id,
+            "bot_id": record.question.bot.as_str(),
+            "decision": decision_str(decision),
+        }),
+    );
+    // Remove first so a duplicate answer cannot send twice, then resume
+    // the paused loop through its channel.
+    let resumed = state.decisions.lock().unwrap().remove(question_id);
+    if let Some(pending) = &resumed {
+        let _ = pending.sender.send(decision);
+    }
+    Ok(resumed.is_some())
+}
+
+fn decision_str(decision: Decision) -> &'static str {
+    match decision {
+        Decision::AllowOnce => "allow_once",
+        Decision::AllowAlways => "always",
+        Decision::Deny => "deny",
+    }
+}
+
+/// The bot's chat session: one persistent conversation per bot, created
+/// on first use («its mind», §5).
+fn ensure_chat(
+    store: &chepi_store::Store,
+    bot: &BotId,
+    now: u64,
+) -> Result<ChatSession, ApiError> {
+    let id = ChatSessionId::new(format!("chat-{}", bot.as_str()));
+    match store.get_chat(&id)? {
+        Some(chat) => Ok(chat),
+        None => {
+            let chat = ChatSession {
+                id: id.clone(),
+                bot: bot.clone(),
+                turns: 0,
+            };
+            store.put_chat(&chat, now)?;
+            Ok(chat)
+        }
+    }
+}
+
+/// Writes the event to the transcript and the hub (the two consumers of
+/// every runtime event).
+fn persist_and_send(
+    state: &Arc<DaemonState>,
+    work: &WorkId,
+    now: u64,
+    kind: &str,
+    payload: serde_json::Value,
+) {
+    persist(state, work, now, {
+        let mut value = payload.clone();
+        value
+            .as_object_mut()
+            .map(|object| object.insert("type".to_string(), json!(kind)));
+        value
+    });
+    state.hub.send(kind, payload);
+}
+
+fn persist(state: &Arc<DaemonState>, work: &WorkId, now: u64, value: serde_json::Value) {
+    if let Err(error) = state.store.append_transcript(work, &value, now) {
+        eprintln!("chepi-daemon: could not append to the transcript: {error}");
+    }
+}

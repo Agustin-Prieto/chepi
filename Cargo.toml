@@ -24,6 +24,9 @@ strands = { version = "0.1.0", default-features = false }
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "sync", "time"] }
 futures = "0.3.34"
 serde_json = "1.0.157"
+# chepi-daemon: REST + SSE API and static SPA serving (design §9).
+axum = "0.8.4"
+tower-http = { version = "0.6.11", features = ["fs"] }
 # Credentials live in the OS keychain (design §8); default features give the
 # secret-service store on Linux and the native stores on macOS/Windows.
 keyring = "4.2.0"

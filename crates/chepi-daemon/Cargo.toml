@@ -4,3 +4,18 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+axum.workspace = true
+tower-http.workspace = true
+# `net` for the listener; the rest comes from the workspace features.
+tokio = { workspace = true, features = ["net"] }
+futures.workspace = true
+serde_json.workspace = true
+strands.workspace = true
+chepi-core = { path = "../chepi-core" }
+chepi-port = { path = "../chepi-port" }
+chepi-runtime = { path = "../chepi-runtime" }
+chepi-provider = { path = "../chepi-provider" }
+chepi-store = { path = "../chepi-store" }
+
+[dev-dependencies]
+tower = { version = "0.5.3", features = ["util"] }

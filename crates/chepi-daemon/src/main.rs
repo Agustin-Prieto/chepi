@@ -1,4 +1,66 @@
-//! The chepi daemon binary: axum API + SSE, config, tracing, scheduler,
-//! static UI serving. Implemented in a later build step.
+//! The chepi daemon binary: config from the environment, the store, the
+//! production wiring (keychain keys with a 0600-file fallback, provider
+//! models, local computers), and the server. No credential is ever
+//! printed — startup logs carry paths and addresses only.
 
-fn main() {}
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use chepi_daemon::config::DaemonConfig;
+use chepi_daemon::state::DaemonState;
+use chepi_store::{Store, StoreConfig};
+
+fn main() -> ExitCode {
+    let config = match DaemonConfig::from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("chepi-daemon: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("chepi-daemon: could not start the async runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    runtime.block_on(serve(config))
+}
+
+async fn serve(config: DaemonConfig) -> ExitCode {
+    let store = match Store::open(StoreConfig {
+        db_path: config.db_path.clone(),
+        state_dir: config.state_dir.clone(),
+    }) {
+        Ok(store) => Arc::new(store),
+        Err(error) => {
+            eprintln!("chepi-daemon: could not open the store: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let state = Arc::new(DaemonState::production(Arc::clone(&store), config.token.clone()));
+    let app = chepi_daemon::router(Arc::clone(&state), &config.ui_dist);
+
+    let listener = match tokio::net::TcpListener::bind(&config.addr).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("chepi-daemon: could not bind {}: {error}", config.addr);
+            return ExitCode::FAILURE;
+        }
+    };
+    let local = listener
+        .local_addr()
+        .map(|addr| addr.to_string())
+        .unwrap_or_else(|_| config.addr.clone());
+    eprintln!(
+        "chepi-daemon: serving the API and the shell on http://{local} (state: {}, ui: {})",
+        state.store.config().state_dir.display(),
+        config.ui_dist.display(),
+    );
+    if let Err(error) = axum::serve(listener, app).await {
+        eprintln!("chepi-daemon: server error: {error}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
