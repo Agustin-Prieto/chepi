@@ -146,3 +146,12 @@ Numbered from design.md, quoted verbatim where they are this step's contract.
   POST /api/bots/engineer/chat through the production wiring (FileKeySource
   fallback key) returned a real Spanish reply. SPA served at / (title
   chepi); ?token= bootstrap URL handed to the owner for the browser.
+- L10 (evidence): T4+docs slice reviewed (lineage
+  review-a38787521376e4c6, lens reliability): APPROVED and
+  acknowledged. Two advisories (follow-ups): the e2e covers only the
+  auto-policy happy path (no tool-failure/question-gated/failed-send
+  scenarios at the wire level; audit assert is string-contains), and
+  the SSE stop predicate can hang the test instead of failing if the
+  terminal bot.status is dropped (needs a timeout wrapper). First
+  reviewer run was refused at admission (multiple JSON objects); the
+  slot was reoffered by fresh STATUS and re-captured cleanly.
