@@ -56,9 +56,9 @@ Numbered from design.md, quoted verbatim where they are this step's contract.
 - [x] T1 — S1 — chepi-store: WAL sqlite, versioned migrations for the 11
   tables, repos over chepi-core types, JSONL transcript writer under the
   state dir, `running` derived — worker mxqhqaj5 — de37335
-- [ ] T2 — S2,S3 — chepi-daemon: axum, bearer-token auth, REST surface,
+- [x] T2 — S2,S3 — chepi-daemon: axum, bearer-token auth, REST surface,
   SSE hub with the 10 events, wiring store+runtime+provider+questions;
-  tests with all fakes — worker — commit
+  tests with all fakes — worker mxqi2tod — b48cdcb
 - [x] T3 — S4,S5 — SPA in `crates/chepi-daemon/ui`: Vite+Svelte+TS, shell
   per `01-caterva-rail`, chat+timeline, create bot, model picker, drawer
   — worker mxqhqaje — 22464e4
@@ -105,3 +105,14 @@ Numbered from design.md, quoted verbatim where they are this step's contract.
   request timeout (sending stuck forever on a hang), instruction byte
   cap shown but not enforced client-side, no UI tests (T4 covers e2e),
   tool status cast unvalidated. All non-blocking; disposition: follow-ups.
+- L6 (evidence): worker mxqi2tod landed T2 (b48cdcb, 3195 lines). 17
+  daemon tests (5 lib + 12 integration with fakes; full suite 113
+  passed, 0 failed, 2 ignored, 0 warnings). Binary smoke: 401 without
+  token, 200 with, SSE via ?token=, routines 501. Question ids remapped
+  daemon-unique (runtime restarts its counter per run). JSON deltas vs
+  the SPA's guesses: works.started_at null (store doesn't expose
+  created_at — follow-up), Connection.models derived from bots' pinned
+  models, provider carries the wire kind, tool cards carry name/id/ok
+  only, SSE payloads carry `type` in the data plus the event: field.
+  Usage rows/events exist but stay 0 until runtime usage surfaces
+  through RuntimeEvent (follow-up).
