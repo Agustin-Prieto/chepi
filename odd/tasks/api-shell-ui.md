@@ -127,3 +127,15 @@ Numbered from design.md, quoted verbatim where they are this step's contract.
   as an occurrence on Gentleman-Programming/gentle-ai#6360. Review
   authority preserved in correction_required; resume via native STATUS
   after a fixed release.
+- L8 (evidence): second native review of the T2 slice over the corrected
+  candidate (lineage review-2bceb7c1f39ebbdb, escalated item 2, lenses
+  risk/resilience/readability/reliability): one new CRITICAL found
+  (question ids q-<n> collide with persisted questions across restarts),
+  fixed in 25d17a8 (ids now embed unix seconds like work ids); targeted
+  validator approved the fix; review APPROVED and acknowledged
+  (authority burned). Non-blocking advisories recorded in the closure
+  (31 findings; highlights: start_chat check-then-act guard, no panic
+  isolation in the run task, exec not confined to the computer root,
+  no single-instance guard on the state dir, constant_time_eq comment
+  overclaims, ?token= percent-decoding, PATCH partial brain wipe,
+  tools non-array silent empty). All follow-ups, none blocking.
