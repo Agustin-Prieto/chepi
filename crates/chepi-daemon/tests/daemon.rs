@@ -17,6 +17,7 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use strands::models::Model;
 use strands::testing::{MockModel, MockTurn};
+use strands::types::{ContentBlock, ToolUseBlock};
 use tower::ServiceExt;
 
 use chepi_daemon::config::DaemonConfig;
@@ -884,4 +885,129 @@ fn config_requires_a_token_and_honors_env_overrides() {
         std::env::remove_var("CHEPI_ADDR");
         std::env::remove_var("CHEPI_TOKEN");
     }
+}
+
+// ── End to end (S6): API → core → runtime → computer → SSE ─
+
+/// The full step-4 loop with every dependency faked: a tool-carrying bot
+/// whose scripted model first calls `exec` (auto policy, so the tool runs
+/// through the Computer port without a question), then answers. The run
+/// is driven entirely through the API; every observable lands on the
+/// wire, in the store, in the transcript and in the audit log.
+#[tokio::test]
+async fn a_tool_run_flows_end_to_end_from_api_to_sse_transcript_and_works() {
+    // The scripted brain: one tool call, then the final reply.
+    let model = MockModel::from_turns([
+        MockTurn::content([ContentBlock::ToolUse(ToolUseBlock::new(
+            "exec",
+            "t-1",
+            serde_json::json!({"command": ["echo", "hello-cheypi"]}),
+        ))]),
+        MockTurn::text("all done"),
+    ]);
+    let h = Harness::new(seam(model));
+    let bot_id = create_bot(
+        &h,
+        "Engineer",
+        json!([{"tool": "exec", "policy": "auto"}]),
+    )
+    .await;
+
+    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
+        let flag = Arc::clone(&stop_flag);
+        Arc::new(move |(kind, _): &(String, Value)| {
+            if kind == "bot.status" && flag.load(std::sync::atomic::Ordering::SeqCst) {
+                return true;
+            }
+            if kind == "usage.updated" {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            false
+        })
+    };
+    let reader = spawn_sse_reader(h.app.clone(), stop);
+    wait_for_subscribers(&h.state.hub).await;
+
+    // Drive the run through the API.
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{bot_id}/chat"),
+        Some(json!({"content": "run the echo"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["message"]["content"], "all done");
+    let work_id = body["work_id"].as_str().unwrap().to_string();
+
+    // The wire: the tool ran between the work's start and its reply.
+    let events = reader.await.unwrap();
+    let kinds: Vec<&str> = events.iter().map(|(k, _)| k.as_str()).collect();
+    let index_of = |name: &str| {
+        kinds
+            .iter()
+            .position(|k| *k == name)
+            .unwrap_or_else(|| panic!("missing {name} in {kinds:?}"))
+    };
+    let last_index_of = |name: &str| {
+        kinds
+            .iter()
+            .rposition(|k| *k == name)
+            .unwrap_or_else(|| panic!("missing {name} in {kinds:?}"))
+    };
+    assert!(index_of("work.started") < index_of("tool.started"));
+    assert!(index_of("tool.started") < index_of("tool.finished"));
+    assert!(index_of("tool.finished") < index_of("message.delta"));
+    assert!(index_of("message.delta") < index_of("message.done"));
+    assert!(index_of("message.done") < index_of("work.finished"));
+    assert!(index_of("work.finished") < index_of("usage.updated"));
+    assert!(index_of("usage.updated") < last_index_of("bot.status"));
+    // Both tool events name the tool and the run finished it clean.
+    for name in ["tool.started", "tool.finished"] {
+        let payload = &events.iter().find(|(k, _)| k == name).unwrap().1;
+        assert!(
+            serde_json::to_string(payload).unwrap().contains("exec"),
+            "{name} payload does not name the tool: {payload}"
+        );
+    }
+    let finished = &events.iter().find(|(k, _)| k == "tool.finished").unwrap().1;
+    assert_eq!(finished["tool"]["status"], "ok", "{finished}");
+
+    // The tool executed through the Computer port.
+    let execs = h.computer.commands();
+    assert_eq!(execs, &[vec!["echo".to_string(), "hello-cheypi".to_string()]]);
+
+    // The work endpoints: nothing running, the run recorded with its
+    // transcript, both through the API.
+    let (status, running) = send_json(&h.app, "GET", "/api/works?status=running", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(running.as_array().unwrap().len(), 0, "{running}");
+    let (status, work) = send_json(&h.app, "GET", &format!("/api/works/{work_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{work}");
+    assert_eq!(work["status"], "done");
+    let transcript = work["transcript"].as_array().unwrap();
+    assert!(transcript.len() >= 3, "transcript: {transcript:?}");
+    let transcript_str = serde_json::to_string(transcript).unwrap();
+    assert!(transcript_str.contains("exec"), "transcript: {transcript_str}");
+    assert!(transcript_str.contains("all done"), "transcript: {transcript_str}");
+
+    // The audit log carries the tool execution for this run.
+    let (status, audit) = send_json(&h.app, "GET", "/api/audit", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        serde_json::to_string(&audit).unwrap().contains("exec"),
+        "audit: {audit}"
+    );
+
+    // And the bot is back to idle in the state the shell reads.
+    let (status, state) = send_json(&h.app, "GET", "/api/state", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let bot = state["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot_id.as_str())
+        .unwrap();
+    assert_eq!(bot["status"], "idle");
 }
