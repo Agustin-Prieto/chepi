@@ -118,13 +118,12 @@ impl DaemonState {
         WorkId::new(format!("w-{}-{n}", (self.clock)()))
     }
 
-    /// The next unique question id. The runtime's per-gate counter starts
-    /// at zero for every run, so the daemon remaps each question onto a
-    /// daemon-wide unique id before persisting and broadcasting it (the
-    /// paused loop consumes the decision through its channel either way).
+    /// The next unique question id: `q-<unix secs>-<counter>`. The unix
+    /// seconds keep ids unique across daemon restarts over the persisted
+    /// questions table, the same restart safety work ids have.
     pub fn next_question_id(&self) -> String {
         let n = self.questions_created.fetch_add(1, Ordering::SeqCst) + 1;
-        format!("q-{n}")
+        format!("q-{}-{n}", (self.clock)())
     }
 }
 
