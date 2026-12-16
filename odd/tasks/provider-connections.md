@@ -72,8 +72,13 @@ the brain's params.
   (URL, auth header presence, body), no network — f325fe0
 - [x] T5 — S1, S5 — integration: scripted local HTTP responder → connection
   → Model → StrandsRuntime → chepi events with real deltas asserted — f325fe0
-- [ ] T6 — S1 — first real conversation over OpenRouter (needs the owner's
-  key in the keychain; `#[ignore]` live test that runs when the key exists)
+- [x] T6 — S1 — first real conversation, over an OpenAI-compatible endpoint
+  (Nan, `https://api.nan.builders/v1`, model `glm5.3-flash`) via
+  `ConnectionKind::OpenAiCompatible` and a `FileKeySource` key (devbox has no
+  secret service): `live_openai_compatible.rs`, `#[ignore]`d without a key,
+  env-knobbed (`CHEPI_LIVE_BASE_URL/MODEL/ACCOUNT`) so it covers any
+  OpenAI-compatible endpoint — 89bddbe. Two turns, non-empty real replies:
+  «Ping.» / «*pong*... the echo bounces back».
 
 ## Log
 
@@ -91,6 +96,8 @@ the brain's params.
   (non-executable).
 - L5 (deviation, disclosed): T1's tests were written together with the
   implementation — no RED run observed for keys.rs, only GREEN (16/16).
-- L6 (open): T6 blocked on the owner installing the OpenRouter key in the
-  OS keychain (service "openrouter", account "default"); then run
-  `cargo test -p chepi-provider --test live_openrouter -- --ignored --nocapture`.
+- L6 (closed): T6 ran against Nan instead of OpenRouter — the owner's key is
+  an OpenAI-compatible Nan key (`https://api.nan.builders/v1`), installed by
+  the owner at `~/.local/state/chepi/keys/openai-compatible/default` (0600).
+  The OpenRouter live test stays for whenever an OpenRouter key exists.
+  `cargo test --workspace` with T6: 79 passed, 0 failed, 2 ignored, 0 warnings.
