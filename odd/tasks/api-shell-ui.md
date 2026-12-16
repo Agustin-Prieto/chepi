@@ -116,3 +116,14 @@ Numbered from design.md, quoted verbatim where they are this step's contract.
   only, SSE payloads carry `type` in the data plus the event: field.
   Usage rows/events exist but stay 0 until runtime usage surfaces
   through RuntimeEvent (follow-up).
+- L7 (evidence): native review of the T2 slice (lineage
+  review-35af1176f6ddb36a, lenses risk/resilience/readability/reliability)
+  found 4 candidate-caused CRITICAL findings; correction applied in
+  aafd77e (R3-01 LocalComputer path validation, R3-02 workdir PATCH 400,
+  R3-03 startup sweep module, R4-01 question-sink deny-on-failure;
+  suite 117 passed + 2 ignored). The correction-plan capture slot is
+  blocked by a gentle-ai 5.0.0 defect (capture-binding-rejected: the
+  offered binding's expected_revision != authority revision); reported
+  as an occurrence on Gentleman-Programming/gentle-ai#6360. Review
+  authority preserved in correction_required; resume via native STATUS
+  after a fixed release.
