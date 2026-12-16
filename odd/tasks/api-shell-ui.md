@@ -1,0 +1,80 @@
+# chepi step 4 — API + shell UI
+
+Two-line header: build-order step 4 from design.md §10 — the chepi-daemon
+(axum REST + SSE, bearer token) plus the static Svelte shell from
+`design/chepi-shell/01`, so the owner can chat with a bot in the browser.
+
+## Specs
+
+Numbered from design.md, quoted verbatim where they are this step's contract.
+
+- **S1 (persistence, §7):** "SQLite (WAL). Tables: `bots`, `catervas`,
+  `connections`, `chats`, `messages`, `works`, `runs`, `routines`,
+  `questions`, `usage`, `audit_log`." · "Migrations versioned in
+  `chepi-store`." · "Work transcripts stored as JSONL (one file per work
+  under the state dir); the DB keeps pointers and index fields." ·
+  "`bots` carries `enabled` and `color`; `running` is derived from running
+  works, never stored." · "Timeline rows record their origin (`chat` |
+  `routine` | `work`), the work transcript pointer, and the usage of the
+  run that produced them." · Connections never store key material (§8).
+- **S2 (daemon + API, §9):** "Static SPA (TypeScript + Svelte + Vite)
+  served by the daemon at `/`; API under `/api/*`; SSE under
+  `/api/events`." · "Auth: single bearer token (config), suitable for
+  personal/tailnet use." · API surface: `GET /api/state` (bots with
+  status, catervas, running works, usage today), `POST /api/bots`,
+  `PATCH /api/bots/:id`, `POST /api/bots/:id/chat`,
+  `POST /api/questions/:id/answer`, `GET/POST /api/connections`,
+  `POST /api/connections/:id/test`, `GET /api/works?status=running`,
+  `GET /api/works/:id`, `GET /api/usage?period=today`, `GET /api/audit`.
+  `PATCH /api/routines/:id` waits for step 5 (routines are read-only in
+  the shell for now).
+- **S3 (SSE events, §9):** `/api/events` emits `message.delta`,
+  `message.done`, `tool.started`, `tool.finished`, `question.created`,
+  `question.answered`, `work.started`, `work.finished`, `usage.updated`,
+  `bot.status`. "After a reconnect the client re-reads `GET /api/state`."
+- **S4 (shell, §9):** dark-first, three headerless zones: left rail
+  264 px (search first, bots by caterva with `+`, status dots, footer with
+  today's usage + Connections/Activity links); main column (bot identity
+  line inside the scrolling timeline, message/tool/permission cards,
+  composer with brain chip); right sidebar 300 px with tabs
+  `Status`/`Routines`/`Usage`. "Narrow screens (≤ 1120 px): the right
+  sidebar hides; the left rail becomes a drawer (`min(292px, 84vw)`)
+  opened from a floating button in the top-right corner, closed by
+  backdrop, `Escape` or choosing a bot, and inert while closed."
+- **S5 (step-4 screens, §10 + §8):** "chat, create bot, timeline, model
+  picker." Model picker: "lists the models of *its* provider connections
+  (search by name/id/provider, grouped by provider, custom id last)".
+- **S6 (test strategy, §10):** "End-to-end | API → core → runtime | SSE |
+  daemon with all fakes."
+- **S7 (definition of done, §10):** "Runs on the DevBox at the end:
+  chat in the browser" — a live conversation with a bot whose brain is
+  the Nan OpenAI-compatible connection, through the daemon, from the
+  browser.
+
+## Tasks
+
+- [ ] T1 — S1 — chepi-store: WAL sqlite, versioned migrations for the 11
+  tables, repos over chepi-core types, JSONL transcript writer under the
+  state dir, `running` derived — worker — commit
+- [ ] T2 — S2,S3 — chepi-daemon: axum, bearer-token auth, REST surface,
+  SSE hub with the 10 events, wiring store+runtime+provider+questions;
+  tests with all fakes — worker — commit
+- [ ] T3 — S4,S5 — SPA in `crates/chepi-daemon/ui`: Vite+Svelte+TS, shell
+  per `01-caterva-rail`, chat+timeline, create bot, model picker, drawer
+  — worker — commit
+- [ ] T4 — S6 — e2e: daemon with all fakes — API → core → runtime → SSE
+  — commit
+- [ ] T5 — S7 — live chat in the browser (Nan) — inline with the owner
+
+## Log
+
+- L1 (user, verbatim): «listo» (PR #5 merged; with it, the go-ahead for
+  step 4 per the agreed build-order flow: one branch + PR per step, the
+  owner merges).
+- L2 (context): steps 1–3 are in main (79 passed, 2 live tests ignored
+  by default); `chepi-store` and `chepi-daemon` are empty skeletons; the
+  accepted shell design lives in `design/chepi-shell/01-caterva-rail.html`
+  (+ artboards 04–06 for reference screens); the live credential is the
+  Nan OpenAI-compatible key at
+  `~/.local/state/chepi/keys/openai-compatible/default` (0600).
+- L3 (branch): `feat/api-shell-ui` off `main` (14a5276).
