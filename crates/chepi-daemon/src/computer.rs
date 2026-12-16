@@ -26,9 +26,11 @@ impl LocalComputer {
                 message: format!("computer paths are relative to {}: {path}", self.root.display()),
             });
         }
-        let resolved = self.root.join(path);
-        // Every component must stay inside the root: no `..`, no `.` tricks.
-        for component in resolved.components() {
+        // Validate the RELATIVE input: every component must be Normal —
+        // no `..`, no `.` tricks. (Checking the joined path would be
+        // wrong: the absolute root itself contributes a RootDir
+        // component.) Then join onto the root.
+        for component in Path::new(path).components() {
             use std::path::Component;
             match component {
                 Component::Normal(_) => {}
@@ -39,7 +41,7 @@ impl LocalComputer {
                 }
             }
         }
-        Ok(resolved)
+        Ok(self.root.join(path))
     }
 }
 
@@ -78,6 +80,64 @@ impl Computer for LocalComputer {
         std::fs::write(&resolved, contents).map_err(|error| ComputerError {
             message: format!("could not write \"{path}\": {error}"),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    /// A unique scratch root under the system temp dir, removed at the
+    /// end of the test.
+    fn temp_root() -> PathBuf {
+        let n = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "chepi-local-computer-{}-{n}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn nested_relative_paths_round_trip_through_the_root() {
+        let root = temp_root();
+        let computer = LocalComputer::new(&root);
+        computer
+            .write_file("nested/dir/file.txt", "hello")
+            .unwrap_or_else(|error| panic!("write_file failed: {}", error.message));
+        assert_eq!(
+            computer
+                .read_file("nested/dir/file.txt")
+                .unwrap_or_else(|error| panic!("read_file failed: {}", error.message)),
+            "hello"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("nested/dir/file.txt")).unwrap(),
+            "hello"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parent_components_and_absolute_paths_are_rejected() {
+        let root = temp_root();
+        let computer = LocalComputer::new(&root);
+        let escape = computer.write_file("../escape.txt", "no");
+        assert!(escape.is_err(), "a `..` component must be rejected");
+        assert!(
+            !root.parent().unwrap().join("escape.txt").exists(),
+            "the rejected write must not have landed outside the root"
+        );
+        assert!(
+            computer.read_file("/etc/hostname").is_err(),
+            "an absolute path must be rejected"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

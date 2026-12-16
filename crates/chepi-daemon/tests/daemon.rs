@@ -24,7 +24,7 @@ use chepi_daemon::hub::Hub;
 use chepi_daemon::routes::router;
 use chepi_daemon::state::{ConnectionTestOutcome, DaemonState};
 use chepi_daemon::ModelSeam;
-use chepi_core::domain::WorkStatus;
+use chepi_core::domain::{Work, WorkStatus};
 use chepi_core::ids::{BotId, WorkId};
 use chepi_port::computer::Computer;
 use chepi_port::fakes::{FakeComputer, FakeKeySource};
@@ -751,6 +751,84 @@ async fn chat_guards_reject_disabled_bots_and_unknown_bots() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+// ── Computer spec (the security boundary, design §4) ────────
+
+#[tokio::test]
+async fn patching_only_the_workdir_rejects_and_keeps_the_existing_computer() {
+    let h = Harness::new(simple_model());
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        "/api/bots",
+        Some(json!({
+            "name": "Builder",
+            "caterva_id": "home",
+            "provider": "conn-1",
+            "model": "nan/large",
+            "computer": "local",
+            "workdir": "/tmp/first",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["bot"]["id"].as_str().unwrap().to_string();
+
+    // A workdir without "computer" must not silently wipe or
+    // re-interpret the existing spec: it is rejected, the bot keeps its
+    // local computer on the original workdir.
+    let (status, body) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/bots/{id}"),
+        Some(json!({"workdir": "/tmp/second"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (_, state) = send_json(&h.app, "GET", "/api/state", None).await;
+    let bot = state["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(bot["computer"], "local", "{bot}");
+    assert_eq!(bot["workdir"], "/tmp/first", "{bot}");
+}
+
+// ── Startup sweep (a restart must not wedge bots on stale works) ──
+
+#[tokio::test]
+async fn the_startup_sweep_fails_works_left_running_by_a_previous_daemon() {
+    let h = Harness::new(simple_model());
+    let bot_id = create_bot(&h, "Engineer", json!([])).await;
+    let now = (h.state.clock)();
+    let stale = Work {
+        id: WorkId::new("w-stale-1"),
+        bot: BotId::new(&bot_id),
+        status: WorkStatus::Running,
+    };
+    h.state.store.start_work(&stale, now).unwrap();
+    assert_eq!(h.state.store.running_works().unwrap().len(), 1);
+
+    let swept = chepi_daemon::sweep::sweep_stale_running_works(&h.state).unwrap();
+    assert_eq!(swept, 1);
+    assert!(h.state.store.running_works().unwrap().is_empty());
+    let record = h.state.store.get_work(&stale.id).unwrap().unwrap();
+    assert_eq!(record.status, WorkStatus::Failed);
+    let audit = h.state.store.list_audit(None).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|row| row.what.contains("startup sweep") && row.bot == stale.bot),
+        "{audit:?}"
+    );
+
+    // A second run on an already-clean store is a no-op.
+    let swept = chepi_daemon::sweep::sweep_stale_running_works(&h.state).unwrap();
+    assert_eq!(swept, 0);
 }
 
 // ── Step-5 surface ─────────────────────────────────────────

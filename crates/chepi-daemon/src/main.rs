@@ -40,6 +40,11 @@ async fn serve(config: DaemonConfig) -> ExitCode {
         }
     };
     let state = Arc::new(DaemonState::production(Arc::clone(&store), config.token.clone()));
+    // Works left Running by a previous daemon have no loop behind them;
+    // failing them here keeps their bots chattable after a restart.
+    if let Err(error) = chepi_daemon::sweep::sweep_stale_running_works(&state) {
+        eprintln!("chepi-daemon: startup sweep failed: {}", error.message);
+    }
     let app = chepi_daemon::router(Arc::clone(&state), &config.ui_dist);
 
     let listener = match tokio::net::TcpListener::bind(&config.addr).await {

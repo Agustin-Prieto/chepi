@@ -12,6 +12,7 @@ pub mod error;
 pub mod hub;
 pub mod routes;
 pub mod state;
+pub mod sweep;
 
 pub use chepi_runtime::ModelSeam;
 pub use error::ApiError;

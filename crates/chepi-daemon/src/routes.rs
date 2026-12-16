@@ -171,8 +171,13 @@ async fn patch_bot(
     } else if body.get("provider").is_some() || body.get("model").is_some() {
         bot.brain = None;
     }
-    if body.get("computer").is_some() || body.get("workdir").is_some() {
+    // The computer is replaced as a whole via "computer"; a "workdir"
+    // alone is rejected instead of silently wiping (or re-interpreting)
+    // the existing spec.
+    if body.get("computer").is_some() {
         bot.computer = computer_from(&body);
+    } else if body.get("workdir").is_some() {
+        return Err(ApiError::bad_request("\"workdir\" requires \"computer\""));
     }
     if let Some(tools) = body.get("tools") {
         bot.tools = tools_from(&json!({ "tools": tools }));

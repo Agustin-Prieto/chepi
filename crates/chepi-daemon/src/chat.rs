@@ -187,7 +187,16 @@ async fn run(
                 decision: None,
             };
             if let Err(error) = state.store.insert_question(&question, now) {
-                eprintln!("chepi-daemon: could not persist question {id}: {error}");
+                // The question cannot be answered by anyone if it was
+                // never persisted: registering a pending decision and
+                // broadcasting it would wedge the loop forever on a
+                // question the API 404s. Deny instead so the loop keeps
+                // moving and the run finishes.
+                eprintln!(
+                    "chepi-daemon: could not persist question {id}: {error}; denying the tool call to keep the loop moving"
+                );
+                let _ = sender.send(Decision::Deny);
+                return;
             }
             state.decisions.lock().unwrap().insert(
                 id.clone(),
