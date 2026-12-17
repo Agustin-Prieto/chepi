@@ -155,3 +155,16 @@ Numbered from design.md, quoted verbatim where they are this step's contract.
   terminal bot.status is dropped (needs a timeout wrapper). First
   reviewer run was refused at admission (multiple JSON objects); the
   slot was reoffered by fresh STATUS and re-captured cleanly.
+- L11 (user bug report, verbatim): «algunas correcciones, las respuestas
+  del bot se ven doble o hasta triple en el chat. Routines, Usage no
+  estan desarrolladas, quedaron para otra fase? en el sidebar de status
+  debajo de cada titulo agregar un margin bottom».
+  Fixed in 25813e6: chat replies no longer duplicated (work.finished
+  card skipped for finished chat turns; send() appends the sync body
+  only when the stream added no assistant entry, reconciling by
+  work_id), .panel[hidden] restores display:none so sidebar tab panels
+  no longer stack under Status, sidebar h2 margin-bottom 7px -> 12px.
+  Routines/Usage remain step 5/6 placeholders per design.md §10.
+  Assess of the fix delta (base 73b5ee3, 62 lines): risk medium,
+  reviewDue false (under_budget) — writer self-verification (svelte-check
+  0/0, build ok) stands, no native review opened.
