@@ -245,6 +245,9 @@ class AppStore {
 
 	async send(bot: Bot, content: string): Promise<void> {
 		this.sending = true;
+		const assistantsBefore = this.entries(bot.id).filter(
+			(e) => e.kind === 'message' && e.role === 'assistant'
+		).length;
 		this.#push(bot.id, {
 			key: nextKey('msg'),
 			kind: 'message',
@@ -255,14 +258,23 @@ class AppStore {
 		});
 		try {
 			const res = await api.chat(bot.id, content);
-			// If the daemon answers synchronously and no stream came through SSE,
-			// append the reply ourselves.
+			// If the stream already delivered the reply (deltas or
+			// message.done), the timeline has it; append the synchronous body
+			// only when the turn produced no assistant entry at all. The work
+			// id is stored on the entry so late SSE events can reconcile with it.
 			const text = optString(asRecord(res['message'])?.['content']);
-			if (text && !this.entries(bot.id).some((e) => e.kind === 'message' && e.role === 'assistant' && e.streaming)) {
+			const workId = optString(res['work_id']) ?? optString(asRecord(res['message'])?.['id']);
+			const streaming = this.entries(bot.id).some(
+				(e) => e.kind === 'message' && e.role === 'assistant' && e.streaming
+			);
+			const assistantsAfter = this.entries(bot.id).filter(
+				(e) => e.kind === 'message' && e.role === 'assistant'
+			).length;
+			if (text && !streaming && assistantsAfter === assistantsBefore) {
 				this.#push(bot.id, {
 					key: nextKey('msg'),
 					kind: 'message',
-					id: nextKey('assistant'),
+					id: workId ?? nextKey('assistant'),
 					role: 'assistant',
 					content: text
 				});
@@ -311,6 +323,7 @@ class AppStore {
 		switch (type) {
 			case 'message.delta': {
 				if (!botId) return;
+				const workId = optString(ev['work_id']) ?? optString(payload['work_id']);
 				const text = optString(ev['delta']) ?? optString(ev['text']) ?? optString(payload['delta']) ?? optString(payload['text']) ?? '';
 				if (!text) return;
 				const list = this.timelines[botId] ?? [];
@@ -319,11 +332,15 @@ class AppStore {
 					this.#patchEntry(botId, streaming.key, (e) => {
 						if (e.kind === 'message') e.content += text;
 					});
+				} else if (workId && list.some((e) => e.kind === 'message' && e.id === workId)) {
+					// The turn's reply already landed (the synchronous POST body
+					// resolved before the stream): the deltas add nothing.
+					return;
 				} else {
 					this.#push(botId, {
 						key: nextKey('msg'),
 						kind: 'message',
-						id: nextKey('assistant'),
+						id: workId ?? nextKey('assistant'),
 						role: 'assistant',
 						content: text,
 						streaming: true
@@ -333,26 +350,39 @@ class AppStore {
 			}
 			case 'message.done': {
 				if (!botId) return;
+				const workId = optString(ev['work_id']) ?? optString(payload['work_id']);
 				const msg = asRecord(ev['message'] ?? payload['message']);
+				const full = optString(msg['content']);
 				const list = this.timelines[botId] ?? [];
 				const streaming = [...list].reverse().find((e) => e.kind === 'message' && e.role === 'assistant' && e.streaming);
 				if (streaming) {
 					this.#patchEntry(botId, streaming.key, (e) => {
 						if (e.kind === 'message') {
 							e.streaming = false;
-							const full = optString(msg['content']);
 							if (full) e.content = full;
 						}
 					});
 				} else {
-					const content = optString(msg['content']);
-					if (content) {
+					// No streaming entry: reconcile with a synchronous reply
+					// already in the timeline for this work instead of pushing a
+					// second copy of the same message.
+					const existing = workId
+						? [...list].reverse().find((e) => e.kind === 'message' && e.id === workId)
+						: undefined;
+					if (existing) {
+						this.#patchEntry(botId, existing.key, (e) => {
+							if (e.kind === 'message') {
+								e.streaming = false;
+								if (full) e.content = full;
+							}
+						});
+					} else if (full) {
 						this.#push(botId, {
 							key: nextKey('msg'),
 							kind: 'message',
-							id: optString(msg['id']) ?? nextKey('assistant'),
+							id: optString(msg['id']) ?? workId ?? nextKey('assistant'),
 							role: 'assistant',
-							content
+							content: full
 						});
 					}
 				}
@@ -420,7 +450,12 @@ class AppStore {
 				);
 				const result = asRecord(ev['result'] ?? payload['result'] ?? ev);
 				const text = optString(result['summary']) ?? optString(result['text']) ?? optString(result['output']);
-				if (target && text) {
+				const origin = optString(ev['origin']) ?? 'work';
+				const status = optString(result['status']);
+				// A finished chat turn is already rendered as its assistant reply
+				// (message.done); a work card repeating the same text would show the
+				// reply twice. Failed turns keep the card: they have no reply.
+				if (target && text && !(origin === 'chat' && status !== 'failed')) {
 					this.#push(target, {
 						key: nextKey('work'),
 						kind: 'work',
@@ -428,7 +463,7 @@ class AppStore {
 						work: {
 							id: w.id,
 							bot_id: target,
-							origin: optString(ev['origin']) ?? 'work',
+							origin,
 							title: optString(ev['title']) ?? optString(result['title']) ?? w.title ?? undefined,
 							text,
 							usage: optString(result['usage']) ?? undefined
