@@ -42,13 +42,13 @@ message to a peer through the bus guards already living in
 
 ## Tasks
 
-- [ ] T1 — S1–S6 — core+store+runtime+daemon: migration `bus_messages`,
+- [x] T1 — S1–S6 — core+store+runtime+daemon: migration `bus_messages`,
   store counts for the four measurements, `BusSink` in `RuntimeDeps` +
   `send_to_bot` tool, daemon bus handler (peer check + guards + record +
-  start the target Work with origin `bot`); tests with fakes — worker — commit
-- [ ] T2 — S5 — SPA: `send_to_bot` in the tool catalog; bot-origin work badge
-  shows the sender — worker — commit
-- [ ] T3 — S7 — live verification on the devbox — inline
+  start the target Work with origin `bot`); tests with fakes — worker mxt9m326 — a3bfe9b
+- [x] T2 — S5 — SPA: `send_to_bot` in the tool catalog; bot-origin work badge
+  shows the sender — worker mxt9m32d — 31e14b9
+- [x] T3 — S7 — live verification on the devbox — inline (L4)
 
 ## Log
 
@@ -60,3 +60,10 @@ message to a peer through the bus guards already living in
   `Trigger::BotMessage` exist; the runtime has fs/exec tools and no
   send_to_bot; the daemon's RunOrigin is Chat|Routine only.
 - L3 (branch): `feat/v2-caterva-bus` off `main` (32f9e64).
+- L4 (evidence, T3 live): release daemon rebuilt with v2 and restarted;
+  bot scout created in caterva home (same as engineer), both with a
+  send_to_bot auto binding. engineer chat asked it to message scout:
+  bus_messages row (engineer→scout, thread t-1797618792-1, depth 1), a
+  scout Work started with run origin "bot" (runs: scout bot ok) and its
+  transcript finished with «¡Estoy vivo, Engineer!». Schema v5; suite 155
+  passed, 0 failed, 2 ignored, 0 warnings.
