@@ -15,6 +15,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use futures::StreamExt;
 use serde_json::{Value, json};
+use strands::models::streaming::Usage as ModelUsage;
 use strands::models::Model;
 use strands::testing::{MockModel, MockTurn};
 use strands::types::{ContentBlock, ToolUseBlock};
@@ -470,6 +471,136 @@ async fn chat_streams_sse_in_order_and_persists_rows_and_transcript() {
     // Unknown work is 404.
     let (status, _) = send_json(&h.app, "GET", "/api/works/w-none", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ── Usage ledger (S1, S6): real tokens from the model calls ──
+
+/// A chat whose mock turn reports usage: the tokens reach the run row,
+/// the per-call usage table, the assistant message, the transcript, the
+/// work.finished payload — and the usage/runs APIs read them back.
+#[tokio::test]
+async fn chat_records_real_token_usage_in_the_ledger_apis_and_wire() {
+    let h = Harness::new(seam(
+        MockModel::new()
+            .with_turn(MockTurn::text("hello from the fake model").with_usage(ModelUsage::new(120, 30, 150))),
+    ));
+    let bot_id = create_bot(&h, "Engineer", json!([])).await;
+
+    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
+        let flag = Arc::clone(&stop_flag);
+        Arc::new(move |(kind, _): &(String, Value)| {
+            if kind == "bot.status" && flag.load(std::sync::atomic::Ordering::SeqCst) {
+                return true;
+            }
+            if kind == "work.finished" {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            false
+        })
+    };
+    let reader = spawn_sse_reader(h.app.clone(), stop);
+    wait_for_subscribers(&h.state.hub).await;
+
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{bot_id}/chat"),
+        Some(json!({"content": "hi there"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let work_id = body["work_id"].as_str().unwrap().to_string();
+
+    // The wire carried the totals on work.finished (S2).
+    let events = reader.await.unwrap();
+    let finished = &events.iter().find(|(k, _)| k == "work.finished").unwrap().1;
+    assert_eq!(finished["result"]["status"], "done", "{finished}");
+    assert_eq!(finished["result"]["usage"]["tokens_in"], 120, "{finished}");
+    assert_eq!(finished["result"]["usage"]["tokens_out"], 30, "{finished}");
+    assert_eq!(finished["result"]["usage"]["cost"], 0.0, "{finished}");
+
+    // GET /api/usage?period=today: the tokens and one agent run.
+    let (_, usage) = send_json(&h.app, "GET", "/api/usage?period=today", None).await;
+    assert_eq!(usage["tokens_in"], 120, "{usage}");
+    assert_eq!(usage["tokens_out"], 30, "{usage}");
+    assert_eq!(usage["cost"], 0.0, "{usage}");
+    assert_eq!(usage["runs"], 1, "{usage}");
+    assert_eq!(usage["per_bot"][bot_id.as_str()]["tokens_in"], 120, "{usage}");
+    assert_eq!(usage["per_bot"][bot_id.as_str()]["runs"], 1, "{usage}");
+
+    // GET /api/runs: the run row with origin, model, tokens and outcome.
+    let (_, runs) = send_json(&h.app, "GET", "/api/runs", None).await;
+    let rows = runs.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{runs}");
+    let run = &rows[0];
+    assert_eq!(run["bot_id"], bot_id.as_str(), "{run}");
+    assert_eq!(run["work_id"], work_id.as_str(), "{run}");
+    assert_eq!(run["origin"], "chat", "{run}");
+    assert_eq!(run["model"], "nan/large", "{run}");
+    assert_eq!(run["tokens_in"], 120, "{run}");
+    assert_eq!(run["tokens_out"], 30, "{run}");
+    assert_eq!(run["cost"], 0.0, "{run}");
+    assert_eq!(run["outcome"], "ok", "{run}");
+    assert!(run["id"].is_number(), "{run}");
+    assert!(run["started_at"].is_string(), "{run}");
+    assert!(run["finished_at"].is_string(), "{run}");
+
+    // GET /api/works/:id: the timestamps are filled and the usage is the
+    // run's total.
+    let (status, work) = send_json(&h.app, "GET", &format!("/api/works/{work_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{work}");
+    assert_eq!(work["started_at"].as_str().unwrap().len() >= 10, true, "{work}");
+    assert!(work["finished_at"].is_string(), "{work}");
+    assert_eq!(work["usage"]["tokens_in"], 120, "{work}");
+    assert_eq!(work["usage"]["tokens_out"], 30, "{work}");
+    assert_eq!(work["usage"]["cost"], 0.0, "{work}");
+    // The transcript keeps the raw per-call usage row.
+    let transcript_str = serde_json::to_string(&work["transcript"]).unwrap();
+    assert!(
+        transcript_str.contains("\"type\":\"usage\""),
+        "transcript: {transcript_str}"
+    );
+
+    // The store rows: one usage-table entry per model call, the run row
+    // and the assistant message all carry the tokens.
+    let entries = h.state.store.list_usage(None, None, None).unwrap();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].input_tokens, 120);
+    assert_eq!(entries[0].output_tokens, 30);
+    assert_eq!(entries[0].cost_micros, 0);
+    assert_eq!(entries[0].work, Some(WorkId::new(&work_id)));
+    let run_row = h.state.store.list_runs(None).unwrap();
+    assert_eq!(run_row.len(), 1);
+    assert_eq!(run_row[0].usage.input_tokens, 120);
+    assert_eq!(run_row[0].usage.output_tokens, 30);
+    assert_eq!(run_row[0].origin.as_deref(), Some("chat"));
+    assert_eq!(run_row[0].model.as_deref(), Some("nan/large"));
+    let messages = h.state.store.list_messages(Some(&BotId::new(&bot_id))).unwrap();
+    assert_eq!(messages[1].role.as_str(), "assistant");
+    assert_eq!(messages[1].usage.input_tokens, 120);
+    assert_eq!(messages[1].usage.output_tokens, 30);
+}
+
+/// A routine fire records its run with the routine origin; the runs API
+/// derives the outcome from the work's status.
+#[tokio::test]
+async fn a_routine_run_records_origin_routine_in_the_runs_api() {
+    let h = Harness::new(simple_model());
+    let bot_id = create_bot(&h, "Engineer", json!([])).await;
+    let (status, _) = create_routine(&h, &bot_id, "Morning briefing", 60, Value::Null).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 1);
+    wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
+
+    let (_, runs) = send_json(&h.app, "GET", "/api/runs", None).await;
+    let rows = runs.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{runs}");
+    assert_eq!(rows[0]["origin"], "routine", "{runs}");
+    assert_eq!(rows[0]["outcome"], "ok", "{runs}");
+    assert_eq!(rows[0]["bot_id"], bot_id.as_str(), "{runs}");
+    assert!(rows[0]["work_id"].is_string(), "{runs}");
 }
 
 // ── Questions (S3 + runtime permission gate) ───────────────

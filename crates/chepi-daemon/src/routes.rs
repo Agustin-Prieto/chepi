@@ -34,6 +34,7 @@ pub fn router(state: Arc<DaemonState>, ui_dist: &std::path::Path) -> Router {
         .route("/api/connections/{id}/test", post(post_connection_test))
         .route("/api/works", get(get_works))
         .route("/api/works/{id}", get(get_work))
+        .route("/api/runs", get(get_runs))
         .route("/api/usage", get(get_usage))
         .route("/api/audit", get(get_audit))
         .route("/api/events", get(get_events))
@@ -62,6 +63,7 @@ async fn get_state(State(state): State<Arc<DaemonState>>) -> Result<Response, Ap
     let (from, to) = dto::today_window(now);
     let totals = state.store.usage_totals(None, Some(from), Some(to))?;
     let entries = state.store.list_usage(None, Some(from), Some(to))?;
+    let run_counts = state.store.run_counts(None, Some(from), Some(to))?;
 
     let membership = dto::caterva_membership(&catervas);
     let bots_json: Vec<Value> = bots
@@ -74,14 +76,14 @@ async fn get_state(State(state): State<Arc<DaemonState>>) -> Result<Response, Ap
     let catervas_json: Vec<Value> = catervas.iter().map(dto::caterva_json).collect();
     let running_json: Vec<Value> = state
         .store
-        .list_works_by_status(WorkStatus::Running)?
+        .list_work_records_by_status(WorkStatus::Running)?
         .iter()
-        .map(|work| {
+        .map(|record| {
             json!({
-                "id": work.id.as_str(),
-                "bot_id": work.bot.as_str(),
+                "id": record.work.id.as_str(),
+                "bot_id": record.work.bot.as_str(),
                 "title": Value::Null,
-                "started_at": Value::Null,
+                "started_at": dto::iso_utc(record.created_at_secs),
             })
         })
         .collect();
@@ -91,7 +93,7 @@ async fn get_state(State(state): State<Arc<DaemonState>>) -> Result<Response, Ap
             "bots": bots_json,
             "catervas": catervas_json,
             "running_works": running_json,
-            "usage_today": dto::usage_today_json(&totals, &entries, true),
+            "usage_today": dto::usage_today_json(&totals, &entries, &run_counts, true),
         })),
     )
         .into_response())
@@ -653,10 +655,10 @@ async fn get_works(
     axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Response, ApiError> {
     let works = match params.get("status").map(String::as_str) {
-        None | Some("") => state.store.list_works(None)?,
-        Some("running") => state.store.list_works_by_status(WorkStatus::Running)?,
-        Some("done") => state.store.list_works_by_status(WorkStatus::Done)?,
-        Some("failed") => state.store.list_works_by_status(WorkStatus::Failed)?,
+        None | Some("") => state.store.list_work_records(None)?,
+        Some("running") => state.store.list_work_records_by_status(WorkStatus::Running)?,
+        Some("done") => state.store.list_work_records_by_status(WorkStatus::Done)?,
+        Some("failed") => state.store.list_work_records_by_status(WorkStatus::Failed)?,
         Some(other) => {
             return Err(ApiError::bad_request(format!(
                 "\"status\" must be running, done or failed, got {other:?}"
@@ -665,13 +667,17 @@ async fn get_works(
     };
     let list: Vec<Value> = works
         .iter()
-        .map(|work| {
+        .map(|record| {
             json!({
-                "id": work.id.as_str(),
-                "bot_id": work.bot.as_str(),
-                "status": dto::work_status_str(work.status),
+                "id": record.work.id.as_str(),
+                "bot_id": record.work.bot.as_str(),
+                "status": dto::work_status_str(record.work.status),
                 "title": Value::Null,
-                "started_at": Value::Null,
+                "started_at": dto::iso_utc(record.created_at_secs),
+                "finished_at": match record.work.status {
+                    WorkStatus::Running => Value::Null,
+                    _ => json!(dto::iso_utc(record.updated_at_secs)),
+                },
             })
         })
         .collect();
@@ -688,10 +694,26 @@ async fn get_work(
         .ok_or_else(|| ApiError::not_found(format!("no work \"{id}\"")))?;
     let transcript = state.store.read_transcript(&WorkId::new(&id))?;
     let mut body = dto::work_record_json(&record);
-    body.as_object_mut()
-        .unwrap()
-        .insert("transcript".to_string(), Value::Array(transcript));
+    let object = body.as_object_mut().unwrap();
+    object.insert("transcript".to_string(), Value::Array(transcript));
+    // The work's usage: the sum of its per-call ledger entries (§7).
+    let usage = state.store.usage_for_work(&WorkId::new(&id))?;
+    object.insert("usage".to_string(), dto::usage_json(&usage));
     Ok((StatusCode::OK, Json(body)).into_response())
+}
+
+// ── Runs (S6) ──────────────────────────────────────────
+
+/// The recent runs, newest first (§9 S6): the ledger row of each run
+/// joined with its work's status for the outcome.
+async fn get_runs(State(state): State<Arc<DaemonState>>) -> Result<Response, ApiError> {
+    let rows: Vec<Value> = state
+        .store
+        .list_recent_runs(100)?
+        .iter()
+        .map(dto::run_json)
+        .collect();
+    Ok((StatusCode::OK, Json(Value::Array(rows))).into_response())
 }
 
 // ── Usage + audit ──────────────────────────────────────────
@@ -704,9 +726,10 @@ async fn get_usage(
         None | Some("") | Some("all") => {
             let totals = state.store.usage_totals(None, None, None)?;
             let entries = state.store.list_usage(None, None, None)?;
+            let run_counts = state.store.run_counts(None, None, None)?;
             Ok((
                 StatusCode::OK,
-                Json(dto::usage_today_json(&totals, &entries, true)),
+                Json(dto::usage_today_json(&totals, &entries, &run_counts, true)),
             )
                 .into_response())
         }
@@ -715,9 +738,10 @@ async fn get_usage(
             let (from, to) = dto::today_window(now);
             let totals = state.store.usage_totals(None, Some(from), Some(to))?;
             let entries = state.store.list_usage(None, Some(from), Some(to))?;
+            let run_counts = state.store.run_counts(None, Some(from), Some(to))?;
             Ok((
                 StatusCode::OK,
-                Json(dto::usage_today_json(&totals, &entries, true)),
+                Json(dto::usage_today_json(&totals, &entries, &run_counts, true)),
             )
                 .into_response())
         }

@@ -15,11 +15,18 @@ pub struct Migration {
 
 /// The migration list, in order. New migrations append here with the next
 /// version; applied ones must never be edited again.
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "init",
-    sql: include_str!("migrations/0001_init.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "init",
+        sql: include_str!("migrations/0001_init.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "runs_origin_model",
+        sql: include_str!("migrations/0002_runs_origin_model.sql"),
+    },
+];
 
 /// The highest applied version, or 0 on a fresh database.
 pub fn current_version(conn: &Connection) -> Result<u64, StoreError> {

@@ -6,7 +6,7 @@ use chepi_core::domain::Usage;
 use chepi_core::ids::{BotId, WorkId};
 
 use rusqlite::types::Value as SqlValue;
-use rusqlite::params_from_iter;
+use rusqlite::{params, params_from_iter};
 
 use crate::error::StoreError;
 use crate::store::Store;
@@ -91,6 +91,67 @@ impl Store {
                 })
             })
             .map_err(StoreError::from)
+        })
+    }
+
+    /// Totals for one work: the sum of its per-call usage entries (§7:
+    /// the ledger is at call granularity; the work JSON shows the sum).
+    pub fn usage_for_work(&self, work: &WorkId) -> Result<Usage, StoreError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), \
+                 COALESCE(SUM(cost_micros), 0) FROM usage WHERE work = ?1",
+            )?;
+            stmt.query_row(params![work.as_str()], |row| {
+                Ok(Usage {
+                    input_tokens: row.get::<_, i64>(0)? as u64,
+                    output_tokens: row.get::<_, i64>(1)? as u64,
+                    cost_micros: row.get::<_, i64>(2)? as u64,
+                })
+            })
+            .map_err(StoreError::from)
+        })
+    }
+
+    /// How many agent runs (rows of the `runs` table, one per work —
+    /// never per model call) started in the window, per bot. This is the
+    /// `runs` count the usage JSON reports (§9): model calls are ledger
+    /// rows, runs are what the UI counts.
+    pub fn run_counts(
+        &self,
+        bot: Option<&BotId>,
+        from_secs: Option<u64>,
+        to_secs: Option<u64>,
+    ) -> Result<Vec<(BotId, u64)>, StoreError> {
+        self.with_conn(|conn| {
+            let mut clauses: Vec<&'static str> = Vec::new();
+            let mut filter: Vec<SqlValue> = Vec::new();
+            if let Some(bot) = bot {
+                clauses.push("bot = ?");
+                filter.push(SqlValue::Text(bot.as_str().to_string()));
+            }
+            if let Some(from) = from_secs {
+                clauses.push("started_at >= ?");
+                filter.push(SqlValue::Integer(from as i64));
+            }
+            if let Some(to) = to_secs {
+                clauses.push("started_at <= ?");
+                filter.push(SqlValue::Integer(to as i64));
+            }
+            let where_sql = if clauses.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", clauses.join(" AND "))
+            };
+            let sql = format!(
+                "SELECT bot, COUNT(*) FROM runs{where_sql} GROUP BY bot ORDER BY bot"
+            );
+            let mut stmt = conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(params_from_iter(filter), |row| {
+                Ok((BotId::new(row.get::<_, String>(0)?), row.get::<_, i64>(1)? as u64))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(StoreError::from)
         })
     }
 }

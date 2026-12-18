@@ -19,6 +19,6 @@ pub mod works;
 pub use audit::AuditRecord;
 pub use messages::{MessageOrigin, MessageRecord, MessageRole};
 pub use questions::QuestionRecord;
-pub use runs::RunRecord;
+pub use runs::{RunListing, RunRecord};
 pub use usage::UsageEntry;
 pub use works::WorkRecord;

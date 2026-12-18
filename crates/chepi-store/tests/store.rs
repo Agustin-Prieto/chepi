@@ -97,26 +97,26 @@ fn column_names(db: &PathBuf, table: &str) -> Vec<String> {
 fn migrations_are_idempotent_and_open_twice_is_a_no_op() {
     let scratch = Scratch::new();
     let store = open(&scratch);
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.schema_version().unwrap(), 2);
     store.put_bot(&engineer_bot("b1"), 1).unwrap();
     drop(store);
 
     // Reopening the same database re-runs the migrations harmlessly and
     // keeps the data.
     let store = open(&scratch);
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.schema_version().unwrap(), 2);
     assert!(store.get_bot(&BotId::new("b1")).unwrap().is_some());
 
-    // Exactly one migration was applied, exactly once.
+    // Exactly the shipped migrations were applied, exactly once.
     let conn = rusqlite::Connection::open(scratch.0.join("chepi.db")).unwrap();
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(count, 1);
+    assert_eq!(count, 2);
     let version: i64 = conn
         .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
 }
 
 #[test]
@@ -369,6 +369,9 @@ fn a_work_round_trips_through_its_statuses() {
         },
         transcript: Some("works/w1.jsonl".to_string()),
         transcript_lines: 0,
+        // started at 2 (start_work), last touched at 3 (set_work_status).
+        created_at_secs: 2,
+        updated_at_secs: 3,
     };
     assert_eq!(record, expected);
 }
@@ -722,6 +725,8 @@ fn runs_record_the_usage_of_each_run() {
             },
             started_at_secs: 10,
             finished_at_secs: Some(20),
+            origin: Some("chat".to_string()),
+            model: Some("nan/large".to_string()),
         })
         .unwrap();
     store
@@ -732,6 +737,8 @@ fn runs_record_the_usage_of_each_run() {
             usage: Usage::default(),
             started_at_secs: 30,
             finished_at_secs: None,
+            origin: Some("routine".to_string()),
+            model: None,
         })
         .unwrap();
 
@@ -740,8 +747,24 @@ fn runs_record_the_usage_of_each_run() {
     assert_eq!(rows[0].id, Some(1));
     assert_eq!(rows[0].work, Some(WorkId::new("w1")));
     assert_eq!(rows[0].finished_at_secs, Some(20));
+    assert_eq!(rows[0].origin.as_deref(), Some("chat"));
+    assert_eq!(rows[0].model.as_deref(), Some("nan/large"));
     assert_eq!(rows[1].finished_at_secs, None);
     assert_eq!(rows[1].usage, Usage::default());
+    assert_eq!(rows[1].origin.as_deref(), Some("routine"));
+    assert_eq!(rows[1].model, None);
+
+    // The recent-runs listing joins the work status for the outcome
+    // (newest first, capped).
+    let recent = store.list_recent_runs(10).unwrap();
+    assert_eq!(recent.len(), 2);
+    assert_eq!(recent[0].run.id, Some(2));
+    assert_eq!(recent[0].work_status, None);
+    assert_eq!(recent[1].run.id, Some(1));
+    assert_eq!(recent[1].work_status, Some(WorkStatus::Done));
+    let recent = store.list_recent_runs(1).unwrap();
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].run.id, Some(2));
 }
 
 #[test]

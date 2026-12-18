@@ -131,7 +131,7 @@
 							<dd>{fmtCost(botUsage.cost)}</dd>
 						</dl>
 					{:else}
-						<p class="side-note">Per-bot usage arrives with the usage ledger (step 6).</p>
+						<p class="side-note">No usage recorded for this bot today.</p>
 					{/if}
 				</section>
 			{/if}

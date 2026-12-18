@@ -34,6 +34,13 @@ pub enum RuntimeEvent {
     WorkFinished {
         result: String,
     },
+    /// The model reported its token usage for one model call
+    /// (`usage.updated`). The daemon accumulates these into the run's
+    /// ledger totals (§8: tokens from the strands `Usage`).
+    Usage {
+        input_tokens: u64,
+        output_tokens: u64,
+    },
 }
 
 impl RuntimeEvent {
@@ -45,6 +52,7 @@ impl RuntimeEvent {
             Self::ToolFinished { .. } => "tool.finished",
             Self::QuestionCreated { .. } => "question.created",
             Self::WorkFinished { .. } => "work.finished",
+            Self::Usage { .. } => "usage.updated",
         }
     }
 }
@@ -83,6 +91,13 @@ mod tests {
             (
                 RuntimeEvent::WorkFinished { result: "done".into() },
                 "work.finished",
+            ),
+            (
+                RuntimeEvent::Usage {
+                    input_tokens: 120,
+                    output_tokens: 30,
+                },
+                "usage.updated",
             ),
         ];
         for (event, kind) in cases {

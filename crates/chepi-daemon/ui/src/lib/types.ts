@@ -114,8 +114,67 @@ export interface WorkResult {
 	text?: string;
 	/** e.g. '9.2k in · 640 out · $0.021' */
 	usage?: string;
+	/** structured usage totals carried by work.finished (step 6) */
+	usage_totals?: UsageBucket;
 	/** finish time as ISO (unix seconds are normalized on arrival) */
 	at?: string;
+}
+
+/** One run row of `GET /api/runs` (newest first from the daemon). */
+export interface RunRow {
+	id: string;
+	bot_id: string;
+	work_id?: string | null;
+	origin?: string | null;
+	model?: string | null;
+	started_at?: string | null;
+	finished_at?: string | null;
+	tokens_in?: number;
+	tokens_out?: number;
+	cost?: number | null;
+	outcome?: string | null;
+}
+
+/** One row of `GET /api/audit`. */
+export interface AuditRow {
+	id: string;
+	at?: string | null;
+	bot?: string | null;
+	what?: string | null;
+	computer?: string | null;
+	outcome?: string | null;
+}
+
+/** The usage summary of one run (tokens and cost). */
+export interface UsageTotals {
+	tokens_in?: number;
+	tokens_out?: number;
+	cost?: number | null;
+}
+
+/** A raw transcript row (`GET /api/works/:id`, one JSONL line each). */
+export type TranscriptRow = Record<string, unknown>;
+
+/** The `GET /api/works/:id` record + transcript (S4). */
+export interface WorkDetail {
+	id: string;
+	bot_id: string;
+	status?: string | null;
+	title?: string | null;
+	started_at?: string | null;
+	finished_at?: string | null;
+	origin?: string | null;
+	/** raw JSONL rows, in order */
+	transcript: TranscriptRow[];
+	transcript_lines?: number | null;
+	usage?: UsageTotals;
+}
+
+/** The `POST /api/connections/:id/test` response. */
+export interface ConnectionTestResult {
+	ok: boolean;
+	provider?: string | null;
+	error?: string | null;
 }
 
 export type Entry =

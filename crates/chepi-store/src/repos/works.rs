@@ -16,12 +16,17 @@ use crate::store::Store;
 
 /// A work row plus the transcript pointer and index fields the DB keeps
 /// for it (§7: the JSONL file itself lives under the state dir).
+/// `created_at_secs` is when the work started; `updated_at_secs` its last
+/// transition (status change or transcript append) — the API renders the
+/// pair as `started_at`/`finished_at`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkRecord {
     pub work: Work,
     /// Relative pointer to the JSONL transcript, e.g. `works/w1.jsonl`.
     pub transcript: Option<String>,
     pub transcript_lines: u64,
+    pub created_at_secs: u64,
+    pub updated_at_secs: u64,
 }
 
 /// The stored status strings (the enum lives in chepi-core, so its impls
@@ -67,7 +72,7 @@ impl Store {
     pub fn get_work_record(&self, id: &WorkId) -> Result<Option<WorkRecord>, StoreError> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT id, bot, status, transcript, transcript_lines
+                "SELECT id, bot, status, transcript, transcript_lines, created_at, updated_at
                  FROM works WHERE id = ?1",
             )?;
             let mut rows = stmt.query(params![id.as_str()])?;
@@ -78,10 +83,11 @@ impl Store {
         })
     }
 
-    /// Lists works, optionally for one bot, oldest first.
-    pub fn list_works(&self, bot: Option<&BotId>) -> Result<Vec<Work>, StoreError> {
+    /// Lists full work rows, optionally for one bot, oldest first.
+    pub fn list_work_records(&self, bot: Option<&BotId>) -> Result<Vec<WorkRecord>, StoreError> {
         self.with_conn(|conn| {
-            let mut sql = "SELECT id, bot, status, transcript, transcript_lines FROM works"
+            let mut sql = "SELECT id, bot, status, transcript, transcript_lines, created_at, updated_at
+                 FROM works"
                 .to_string();
             let mut filter: Vec<SqlValue> = Vec::new();
             if let Some(bot) = bot {
@@ -90,30 +96,49 @@ impl Store {
             }
             sql.push_str(" ORDER BY id");
             let mut stmt = conn.prepare_cached(&sql)?;
-            let rows = stmt.query_map(params_from_iter(filter), |row| {
-                work_record_from_row(row)
-                    .map(|record| record.work)
-                    .map_err(StoreError::into_sqlite)
-            })?;
+            let rows = stmt
+                .query_map(params_from_iter(filter), |row| {
+                    work_record_from_row(row).map_err(StoreError::into_sqlite)
+                })?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(StoreError::from)
         })
     }
 
-    pub fn list_works_by_status(&self, status: WorkStatus) -> Result<Vec<Work>, StoreError> {
+    /// Lists full work rows in one status, oldest first.
+    pub fn list_work_records_by_status(
+        &self,
+        status: WorkStatus,
+    ) -> Result<Vec<WorkRecord>, StoreError> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT id, bot, status, transcript, transcript_lines
+                "SELECT id, bot, status, transcript, transcript_lines, created_at, updated_at
                  FROM works WHERE status = ?1 ORDER BY id",
             )?;
-            let rows = stmt.query_map(params![status_str(status)], |row| {
-                work_record_from_row(row)
-                    .map(|record| record.work)
-                    .map_err(StoreError::into_sqlite)
-            })?;
+            let rows = stmt
+                .query_map(params![status_str(status)], |row| {
+                    work_record_from_row(row).map_err(StoreError::into_sqlite)
+                })?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(StoreError::from)
         })
+    }
+
+    /// Lists works, optionally for one bot, oldest first.
+    pub fn list_works(&self, bot: Option<&BotId>) -> Result<Vec<Work>, StoreError> {
+        Ok(self
+            .list_work_records(bot)?
+            .into_iter()
+            .map(|record| record.work)
+            .collect())
+    }
+
+    pub fn list_works_by_status(&self, status: WorkStatus) -> Result<Vec<Work>, StoreError> {
+        Ok(self
+            .list_work_records_by_status(status)?
+            .into_iter()
+            .map(|record| record.work)
+            .collect())
     }
 
     /// The works currently in progress; a bot's `running` status is
@@ -183,5 +208,7 @@ fn work_record_from_row(row: &Row<'_>) -> Result<WorkRecord, StoreError> {
         },
         transcript: row.get(3)?,
         transcript_lines: row.get::<_, i64>(4)? as u64,
+        created_at_secs: row.get::<_, i64>(5)? as u64,
+        updated_at_secs: row.get::<_, i64>(6)? as u64,
     })
 }

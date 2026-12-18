@@ -1,5 +1,12 @@
 import { auth } from './auth';
-import type { AppState, Connection, Decision, ToolPolicy, WorkResult } from './types';
+import type {
+	AppState,
+	Connection,
+	ConnectionTestResult,
+	Decision,
+	ToolPolicy,
+	WorkResult
+} from './types';
 
 export class ApiError extends Error {
 	constructor(
@@ -55,6 +62,19 @@ export interface PatchBotPayload {
 	tools?: { tool: string; policy: ToolPolicy }[];
 }
 
+export interface CreateConnectionPayload {
+	/** explicit id; the daemon slugs the label when absent */
+	id?: string;
+	kind: 'openrouter' | 'openai_compatible' | 'anthropic' | 'unmapped';
+	label: string;
+	/** keychain account; defaults to 'default' */
+	account?: string;
+	/** required for openai_compatible */
+	base_url?: string;
+	/** travels only in this POST body — stored in the key source, never echoed */
+	key?: string;
+}
+
 export interface CreateRoutinePayload {
 	bot_id: string;
 	label: string;
@@ -90,6 +110,15 @@ export const api = {
 	answer: (questionId: string, decision: Decision) =>
 		request<unknown>(`/api/questions/${encodeURIComponent(questionId)}/answer`, { method: 'POST', body: { decision } }),
 	connections: () => request<Connection[]>('/api/connections'),
+	createConnection: (payload: CreateConnectionPayload) =>
+		request<unknown>('/api/connections', { method: 'POST', body: payload }),
+	testConnection: (id: string) =>
+		request<ConnectionTestResult>(`/api/connections/${encodeURIComponent(id)}/test`, {
+			method: 'POST'
+		}),
+	runs: () => request<unknown[]>('/api/runs'),
+	audit: () => request<unknown[]>('/api/audit'),
+	work: (id: string) => request<unknown>(`/api/works/${encodeURIComponent(id)}`),
 	runningWorks: () => request<WorkResult[]>('/api/works?status=running'),
 	usageToday: () => request<unknown>('/api/usage?period=today')
 };
