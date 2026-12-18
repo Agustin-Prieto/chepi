@@ -38,16 +38,17 @@ scheduler that fires due routines unattended, and the on/off toggles.
 
 ## Tasks
 
-- [ ] T1 — S1,S2,S3,S4 — chepi-daemon: scheduler (tick loop over the
+- [x] T1 — S1,S2,S3,S4 — chepi-daemon: scheduler (tick loop over the
   store, `is_due` on the injected clock, fires the run pipeline as a
   routine Work with origin `routine`, updates `last_run`), REST
   `GET/POST /api/routines` + `PATCH /api/routines/:id` (replacing the
-  501), SSE events with origin; tests with fakes — worker — commit
-- [ ] T2 — S5 — SPA: bot settings screen per artboard 04 (persona, brain
+  501), SSE events with origin; tests with fakes — worker mxsdhinn — 6241a85
+- [x] T2 — S5 — SPA: bot settings screen per artboard 04 (persona, brain
   + model picker, tools with auto/ask/deny, routines), sidebar Routines
-  tab with toggles + add; timeline routine badge — worker — commit
-- [ ] T3 — S7 — e2e: a routine fires on the fake clock, its events land
-  in order and the timeline row has origin routine — inline — commit
+  tab with toggles + add; timeline routine badge — worker mxsdhinu — 41d5c15
+- [x] T3 — S7 — e2e: a routine fires on the fake clock, its events land
+  in order and the timeline row has origin routine — covered by the T1
+  worker's `a_due_routine_fires_and_persists_origin_routine_rows` (6241a85)
 - [ ] T4 — S6 — live: first unattended job on the devbox — inline with
   the owner
 
@@ -62,3 +63,11 @@ scheduler that fires due routines unattended, and the on/off toggles.
   the SPA Routines/Usage tabs are read-only placeholders; the daemon
   runs on the devbox at https://devbox.tail847dc8.ts.net/.
 - L3 (branch): `feat/scheduler-bot-settings` off `main` (4777b23).
+- L4 (evidence): T1 (6241a85, daemon scheduler + routines REST) and T2
+  (41d5c15, bot settings screen + Routines tab + Routine badge). Suite:
+  123 passed, 0 failed, 2 ignored, 0 warnings; svelte-check 0/0, build ok.
+  Routine JSON: {id, bot_id, label, enabled, every_secs, last_run}.
+  T3 e2e covered by T1's tests. Known gaps: bot_json does not echo
+  instructions/tools (settings screen seeds them blank, dirty-tracking
+  avoids accidental wipes); store lacks list_all_routines (daemon
+  iterates bots); GET /api/routines?bot=<unknown> returns [].
