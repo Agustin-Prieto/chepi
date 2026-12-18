@@ -111,7 +111,9 @@ export interface Question {
 export interface WorkResult {
 	id: string;
 	bot_id: string;
-	origin?: 'chat' | 'routine' | 'work' | string;
+	origin?: 'chat' | 'routine' | 'work' | 'bot' | string;
+	/** sender bot id when origin is 'bot' (defensive: `from`/`from_bot`) */
+	from?: string;
 	title?: string;
 	text?: string;
 	/** e.g. '9.2k in · 640 out · $0.021' */

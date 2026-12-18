@@ -27,7 +27,8 @@
 		{ tool: 'http', desc: 'HTTP requests' },
 		{ tool: 'web_fetch', desc: 'Fetch a page through chepi, not the computer' },
 		{ tool: 'library', desc: "Read and write the bot's own notes" },
-		{ tool: 'ask_user', desc: 'Ask a question; suspends the loop until you answer' }
+		{ tool: 'ask_user', desc: 'Ask a question; suspends the loop until you answer' },
+		{ tool: 'send_to_bot', desc: "Message another bot in this bot's caterva" }
 	];
 	const POLICIES: ToolPolicy[] = ['auto', 'ask', 'deny'];
 

@@ -6,10 +6,19 @@
 	let { work }: { work: WorkResult } = $props();
 
 	// A routine result carries its own badge: «Routine · 08:00» (design §5).
+	// A bot-to-bot result (S5) shows the sender's name from the store when it
+	// resolves: «Bot · Reviewer»; plain «Bot» otherwise, never the raw origin.
+	const senderName = $derived(
+		work.from ? store.data.bots.find((b) => b.id === work.from)?.name : undefined
+	);
 	const badge = $derived(
-		work.origin === 'routine' && fmtClock(work.at)
-			? `Routine · ${fmtClock(work.at)}`
-			: (work.origin ?? 'work')
+		work.origin === 'bot'
+			? senderName
+				? `Bot · ${senderName}`
+				: 'Bot'
+			: work.origin === 'routine' && fmtClock(work.at)
+				? `Routine · ${fmtClock(work.at)}`
+				: (work.origin ?? 'work')
 	);
 
 	// The usage line: pre-formatted when the event carried one, built from

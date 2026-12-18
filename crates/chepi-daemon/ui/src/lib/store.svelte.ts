@@ -806,6 +806,11 @@ class AppStore {
 				const result = asRecord(ev['result'] ?? payload['result'] ?? ev);
 				const text = optString(result['summary']) ?? optString(result['text']) ?? optString(result['output']);
 				const origin = optString(ev['origin']) ?? 'work';
+				// A bot-to-bot work carries its sender (S5); parse defensively on
+				// the event payload and the result object.
+				const from =
+					optString(ev['from']) ?? optString(ev['from_bot']) ??
+					optString(result['from']) ?? optString(result['from_bot']);
 				const status = optString(result['status']);
 				const at =
 					optTime(ev['at']) ??
@@ -831,6 +836,7 @@ class AppStore {
 							id: w.id,
 							bot_id: target,
 							origin,
+							from,
 							title: optString(ev['title']) ?? optString(result['title']) ?? w.title ?? undefined,
 							text,
 							usage: usageTotals ? fmtUsageLine(usageTotals) : (optString(usageRaw) ?? undefined),

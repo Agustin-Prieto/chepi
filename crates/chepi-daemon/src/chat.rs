@@ -13,8 +13,8 @@ use chepi_core::domain::{AuditEntry, Bot, ChatSession, Decision, Question, Usage
 use chepi_core::ids::{BotId, ChatSessionId, WorkId};
 use chepi_port::events::RuntimeEvent;
 use chepi_runtime::{
-    AuditSink, DecisionSource, EventSink, QuestionSink, RuntimeDeps, SessionPersistence,
-    StrandsRuntime,
+    AuditSink, BusRequest, BusSink, DecisionSource, EventSink, QuestionSink, RuntimeDeps,
+    SessionPersistence, StrandsRuntime,
 };
 use chepi_store::repos::{AuditRecord, MessageOrigin, MessageRecord, MessageRole, RunRecord, UsageEntry};use serde_json::json;
 
@@ -31,27 +31,66 @@ pub struct ChatStart {
 
 /// Where a run came from (design §7: timeline rows record their origin).
 /// The origin names the persisted timeline message rows and the `origin`
-/// field on the `work.finished` SSE event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// field on the `work.started`/`work.finished` SSE events. A bot-to-bot
+/// run carries its bus context: the sender, the thread it continues and
+/// the depth of the message that triggered it.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunOrigin {
     Chat,
     Routine,
+    /// A bot-to-bot bus message (v2): the run was triggered by a message
+    /// from `from` in `thread` whose depth is `depth`; its own bus replies
+    /// continue the thread at depth + 1. The runs table (free-text origin)
+    /// carries "bot"; timeline rows use the work origin — the messages
+    /// table CHECK is chat|routine|work.
+    Bot {
+        from: BotId,
+        thread: String,
+        depth: u32,
+    },
 }
 
 impl RunOrigin {
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             RunOrigin::Chat => "chat",
             RunOrigin::Routine => "routine",
+            RunOrigin::Bot { .. } => "bot",
         }
     }
 
-    fn message_origin(self) -> MessageOrigin {
+    fn message_origin(&self) -> MessageOrigin {
         match self {
             RunOrigin::Chat => MessageOrigin::Chat,
             RunOrigin::Routine => MessageOrigin::Routine,
+            // The messages table CHECK is chat|routine|work; the bus
+            // origin lives on the runs row and the SSE payloads.
+            RunOrigin::Bot { .. } => MessageOrigin::Work,
         }
     }
+
+    /// The sender of the bus message that triggered the run, when it came
+    /// from the bus (the SPA badge shows it).
+    fn bus_sender(&self) -> Option<&BotId> {
+        match self {
+            RunOrigin::Bot { from, .. } => Some(from),
+            _ => None,
+        }
+    }
+}
+
+/// The `work.started`/`work.finished` payload for this run, with the bus
+/// sender included when the run came from the bus.
+fn work_payload(origin: &RunOrigin, bot_id: &str, work_id: &str) -> serde_json::Value {
+    let mut payload = json!({
+        "bot_id": bot_id,
+        "id": work_id,
+        "origin": origin.as_str(),
+    });
+    if let Some(sender) = origin.bus_sender() {
+        payload["from_bot"] = json!(sender.as_str());
+    }
+    payload
 }
 
 /// Starts one run for `bot` with `content`, whatever the trigger (a chat
@@ -93,9 +132,12 @@ pub fn start_work_run(
     // A chat shares the bot's persistent session («its mind», §5); a
     // routine decides its own Work (§5 "a routine fires") and does not
     // turn the conversation.
-    let chat = match origin {
+    let chat = match &origin {
         RunOrigin::Chat => Some(ensure_chat(&state.store, &bot.id, now)?),
-        RunOrigin::Routine => None,
+        // A routine decides its own Work (§5 "a routine fires") and a bus
+        // message opens a Work on the target: neither turns the
+        // conversation.
+        _ => None,
     };
     // The user turn lands before the loop starts (§7: timeline rows record
     // their origin and the work that produced them). For a routine the
@@ -115,10 +157,9 @@ pub fn start_work_run(
     state
         .store
         .append_transcript(&work.id, &json!({"type": "work.started", "at": now}), now)?;
-    state.hub.send(
-        "work.started",
-        json!({"bot_id": bot.id.as_str(), "id": work.id.as_str(), "origin": origin.as_str()}),
-    );
+    state
+        .hub
+        .send("work.started", work_payload(&origin, bot.id.as_str(), work.id.as_str()));
     state.hub.send(
         "bot.status",
         json!({"id": bot.id.as_str(), "enabled": true, "status": "running"}),
@@ -321,6 +362,15 @@ async fn run(
         })
     };
 
+    let bus: BusSink = {
+        let state = Arc::clone(&state);
+        let sender = bot.id.clone();
+        let bus_origin = origin.clone();
+        Arc::new(move |request: BusRequest| {
+            crate::bus::deliver(&state, &sender, request, &bus_origin)
+        })
+    };
+
     let computer = match (state.computers)(&bot) {
         Ok(computer) => computer,
         Err(reason) => {
@@ -336,6 +386,7 @@ async fn run(
         decisions,
         now_secs: Arc::clone(&state.clock),
         model: Arc::clone(&state.models),
+        bus,
         // A chat shares the bot's persistent session (§5, its mind); a
         // routine's work runs in its own session (the work's id) so it
         // never pollutes the conversation.
@@ -393,12 +444,11 @@ async fn fail_run(
     state.decisions.lock().unwrap().retain(|_, pending| pending.work != work.id);
     state.hub.send(
         "work.finished",
-        json!({
-            "bot_id": bot.id.as_str(),
-            "id": work.id.as_str(),
-            "origin": origin.as_str(),
-            "result": {"text": text, "status": "failed", "usage": crate::dto::usage_json(&usage)},
-        }),
+        {
+            let mut payload = work_payload(&origin, bot.id.as_str(), work.id.as_str());
+            payload["result"] = json!({"text": text, "status": "failed", "usage": crate::dto::usage_json(&usage)});
+            payload
+        },
     );
     send_bot_status(state, bot, now);
     Err(reason)
@@ -470,12 +520,11 @@ async fn finish_run(
     );
     state.hub.send(
         "work.finished",
-        json!({
-            "bot_id": bot.id.as_str(),
-            "id": work.id.as_str(),
-            "origin": origin.as_str(),
-            "result": {"text": result, "status": "done", "usage": crate::dto::usage_json(&usage)},
-        }),
+        {
+            let mut payload = work_payload(&origin, bot.id.as_str(), work.id.as_str());
+            payload["result"] = json!({"text": result, "status": "done", "usage": crate::dto::usage_json(&usage)});
+            payload
+        },
     );
     send_usage_updated(state, now);
     send_bot_status(state, bot, now);

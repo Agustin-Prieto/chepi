@@ -40,6 +40,28 @@ pub type EventSink = Arc<dyn Fn(chepi_port::events::RuntimeEvent) + Send + Sync>
 pub type QuestionSink = Arc<dyn Fn(Question) + Send + Sync>;
 /// Where audit entries go.
 pub type AuditSink = Arc<dyn Fn(chepi_core::domain::AuditEntry) + Send + Sync>;
+
+/// A bot-to-bot bus message a run asks to deliver (design §5, v2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusRequest {
+    /// The target bot's id.
+    pub to: String,
+    /// The message text.
+    pub text: String,
+}
+
+/// The bus handler's acknowledgement of one request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BusAck {
+    /// Whether the message was delivered (the target's work started).
+    pub delivered: bool,
+    /// The detail the tool returns to the model (the delivered string).
+    pub detail: String,
+}
+
+/// Where bus messages go: the daemon's bus handler; tests inject fakes.
+pub type BusSink = Arc<dyn Fn(BusRequest) -> Result<BusAck, String> + Send + Sync>;
+
 /// The other end of the questions: the human's decisions, in order.
 pub type DecisionSource =
     Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Decision>>>;
