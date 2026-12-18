@@ -13,8 +13,7 @@ use chepi_core::domain::{AuditEntry, Bot, ChatSession, Decision, Question, Usage
 use chepi_core::ids::{BotId, ChatSessionId, WorkId};
 use chepi_port::events::RuntimeEvent;
 use chepi_runtime::{AuditSink, DecisionSource, EventSink, QuestionSink, RuntimeDeps, StrandsRuntime};
-use chepi_store::repos::{AuditRecord, MessageOrigin, MessageRecord, MessageRole, RunRecord, UsageEntry};
-use serde_json::json;
+use chepi_store::repos::{AuditRecord, MessageOrigin, MessageRecord, MessageRole, RunRecord, UsageEntry};use serde_json::json;
 
 use crate::error::ApiError;
 use crate::state::DaemonState;
@@ -149,6 +148,9 @@ async fn run(
 ) -> Result<String, String> {
     let started = (state.clock)();
     let streamed = Arc::new(Mutex::new(String::new()));
+    // The run's token total: every model call reports its `Usage` and the
+    // sink accumulates (§8: the runtime reports what the model reports).
+    let usage_total = Arc::new(Mutex::new(Usage::default()));
     let (decisions_tx, decisions_rx) = tokio::sync::mpsc::unbounded_channel::<Decision>();
     let decisions: DecisionSource = Arc::new(tokio::sync::Mutex::new(decisions_rx));
 
@@ -157,6 +159,7 @@ async fn run(
         let bot = bot.id.clone();
         let work = work.id.clone();
         let streamed = Arc::clone(&streamed);
+        let usage_total = Arc::clone(&usage_total);
         Arc::new(move |event| {
             let now = (state.clock)();
             match &event {
@@ -202,6 +205,39 @@ async fn run(
                     now,
                     json!({"type": "work.result", "text": result}),
                 ),
+                // One ledger row per model call (§7 call granularity) plus
+                // the transcript row the work transcript view reads (S4).
+                RuntimeEvent::Usage {
+                    input_tokens,
+                    output_tokens,
+                } => {
+                    {
+                        let mut total = usage_total.lock().unwrap();
+                        total.input_tokens += input_tokens;
+                        total.output_tokens += output_tokens;
+                    }
+                    if let Err(error) = state.store.insert_usage(&UsageEntry {
+                        id: None,
+                        bot: bot.clone(),
+                        work: Some(work.clone()),
+                        input_tokens: *input_tokens,
+                        output_tokens: *output_tokens,
+                        // strands exposes no cost; it stays 0 (S1).
+                        cost_micros: 0,
+                        at_secs: now,
+                    }) {
+                        eprintln!(
+                            "chepi-daemon: could not record the call usage: {error}"
+                        );
+                    }
+                    persist(
+                        &state,
+                        &work,
+                        now,
+                        json!({"type": "usage", "input_tokens": input_tokens,
+                               "output_tokens": output_tokens, "at": now}),
+                    );
+                }
                 _ => {}
             }
         })
@@ -282,7 +318,8 @@ async fn run(
     let computer = match (state.computers)(&bot) {
         Ok(computer) => computer,
         Err(reason) => {
-            return fail_run(&state, &bot, &work, started, reason, origin).await;
+            let usage = usage_total.lock().unwrap().clone();
+            return fail_run(&state, &bot, &work, started, usage, reason, origin).await;
         }
     };
     let deps = RuntimeDeps {
@@ -298,10 +335,12 @@ async fn run(
     let outcome = match runtime.execute(&work, &content).await {
         Ok(result) => result,
         Err(error) => {
-            return fail_run(&state, &bot, &work, started, error.message, origin).await;
+            let usage = usage_total.lock().unwrap().clone();
+            return fail_run(&state, &bot, &work, started, usage, error.message, origin).await;
         }
     };
-    finish_run(&state, &bot, &work, &chat, started, outcome, origin).await;
+    let usage = usage_total.lock().unwrap().clone();
+    finish_run(&state, &bot, &work, &chat, started, usage, outcome, origin).await;
     Ok(streamed.lock().unwrap().clone())
 }
 
@@ -313,6 +352,7 @@ async fn fail_run(
     bot: &Bot,
     work: &Work,
     started: u64,
+    usage: Usage,
     reason: String,
     origin: RunOrigin,
 ) -> Result<String, String> {
@@ -322,9 +362,11 @@ async fn fail_run(
         id: None,
         bot: bot.id.clone(),
         work: Some(work.id.clone()),
-        usage: Usage::default(),
+        usage,
         started_at_secs: started,
         finished_at_secs: Some(now),
+        origin: Some(origin.as_str().to_string()),
+        model: bot.brain.as_ref().map(|brain| brain.model.clone()),
     });
     let _ = state.store.set_work_status(&work.id, WorkStatus::Failed, now);
     let _ = state.store.append_transcript(
@@ -339,7 +381,7 @@ async fn fail_run(
             "bot_id": bot.id.as_str(),
             "id": work.id.as_str(),
             "origin": origin.as_str(),
-            "result": {"text": text, "status": "failed"},
+            "result": {"text": text, "status": "failed", "usage": crate::dto::usage_json(&usage)},
         }),
     );
     send_bot_status(state, bot, now);
@@ -353,14 +395,13 @@ async fn finish_run(
     work: &Work,
     chat: &Option<ChatSession>,
     started: u64,
+    usage: Usage,
     result: String,
     origin: RunOrigin,
 ) {
     let now = (state.clock)();
-    // The runtime does not report usage in this build step; the ledger
-    // rows and the usage.updated event exist, the numbers arrive with the
-    // runtime's usage hook (noted for the report).
-    let usage = Usage::default();
+    // The per-call rows are already in the ledger (the events sink); the
+    // run row carries the accumulated total (§7, S1).
     let _ = state.store.insert_run(&RunRecord {
         id: None,
         bot: bot.id.clone(),
@@ -368,15 +409,8 @@ async fn finish_run(
         usage,
         started_at_secs: started,
         finished_at_secs: Some(now),
-    });
-    let _ = state.store.insert_usage(&UsageEntry {
-        id: None,
-        bot: bot.id.clone(),
-        work: Some(work.id.clone()),
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        cost_micros: usage.cost_micros,
-        at_secs: now,
+        origin: Some(origin.as_str().to_string()),
+        model: bot.brain.as_ref().map(|brain| brain.model.clone()),
     });
     let message_id = state
         .store
@@ -424,7 +458,7 @@ async fn finish_run(
             "bot_id": bot.id.as_str(),
             "id": work.id.as_str(),
             "origin": origin.as_str(),
-            "result": {"text": result, "status": "done"},
+            "result": {"text": result, "status": "done", "usage": crate::dto::usage_json(&usage)},
         }),
     );
     send_usage_updated(state, now);
@@ -438,12 +472,13 @@ pub fn send_usage_updated(state: &Arc<DaemonState>, now: u64) {
     match (
         state.store.usage_totals(None, Some(from), Some(to)),
         state.store.list_usage(None, Some(from), Some(to)),
+        state.store.run_counts(None, Some(from), Some(to)),
     ) {
-        (Ok(totals), Ok(entries)) => state.hub.send(
+        (Ok(totals), Ok(entries), Ok(run_counts)) => state.hub.send(
             "usage.updated",
-            json!({"usage": crate::dto::usage_today_json(&totals, &entries, false)}),
+            json!({"usage": crate::dto::usage_today_json(&totals, &entries, &run_counts, false)}),
         ),
-        (error, _) => {
+        (error, _, _) => {
             eprintln!("chepi-daemon: could not aggregate usage: {:?}", error.err())
         }
     }

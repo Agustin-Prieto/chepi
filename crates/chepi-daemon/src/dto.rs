@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use chepi_core::domain::{Bot, BotStatus, Caterva, ConnectionKind, ProviderConnection, Usage};
 use chepi_core::ids::BotId;
-use chepi_store::repos::{AuditRecord, UsageEntry, WorkRecord};
+use chepi_store::repos::{AuditRecord, RunListing, UsageEntry, WorkRecord};
 
 /// Unix seconds as an ISO-8601 UTC string (the SPA reads strings).
 pub fn iso_utc(secs: u64) -> String {
@@ -124,21 +124,26 @@ pub fn caterva_membership(catervas: &[Caterva]) -> HashMap<BotId, String> {
     map
 }
 
-/// The running-work wire shape (`types.ts RunningWork`). The store repo
-/// does not expose the row's `created_at` yet, so `started_at` is null
-/// until it does.
+/// The running-work wire shape (`types.ts RunningWork`). `started_at`
+/// comes from the works row's `created_at`; `finished_at` is set once the
+/// work is no longer running (its last `updated_at`).
 pub fn work_record_json(record: &WorkRecord) -> Value {
     let status = match record.work.status {
         chepi_core::domain::WorkStatus::Running => "running",
         chepi_core::domain::WorkStatus::Done => "done",
         chepi_core::domain::WorkStatus::Failed => "failed",
     };
+    let finished_at = match record.work.status {
+        chepi_core::domain::WorkStatus::Running => Value::Null,
+        _ => json!(iso_utc(record.updated_at_secs)),
+    };
     json!({
         "id": record.work.id.as_str(),
         "bot_id": record.work.bot.as_str(),
         "status": status,
         "title": Value::Null,
-        "started_at": Value::Null,
+        "started_at": iso_utc(record.created_at_secs),
+        "finished_at": finished_at,
         "transcript": record.transcript,
         "transcript_lines": record.transcript_lines,
     })
@@ -163,16 +168,22 @@ pub fn usage_json(usage: &Usage) -> Value {
 }
 
 /// The `GET /api/usage` response (`types.ts UsageToday`): totals plus a
-/// per-bot breakdown, `runs` counted from the entries in the window.
+/// per-bot breakdown. `runs` counts agent runs (one per work, from the
+/// `runs` table) — never model calls, which are the ledger rows.
 pub fn usage_today_json(
     totals: &Usage,
     entries: &[UsageEntry],
+    run_counts: &[(BotId, u64)],
     per_bot: bool,
 ) -> Value {
+    let runs: u64 = run_counts.iter().map(|(_, count)| count).sum();
     let mut value = usage_json(totals);
     if let Some(object) = value.as_object_mut() {
-        object.insert("runs".to_string(), json!(entries.len()));
+        object.insert("runs".to_string(), json!(runs));
         if per_bot {
+            // Tokens come from the ledger entries, run counts from the
+            // runs table; a bot with runs but no usage rows (a model that
+            // reported nothing) still gets its bucket.
             let mut buckets: HashMap<String, (Usage, u64)> = HashMap::new();
             for entry in entries {
                 let slot = buckets
@@ -181,7 +192,9 @@ pub fn usage_today_json(
                 slot.0.input_tokens += entry.input_tokens;
                 slot.0.output_tokens += entry.output_tokens;
                 slot.0.cost_micros += entry.cost_micros;
-                slot.1 += 1;
+            }
+            for (bot, count) in run_counts {
+                buckets.entry(bot.as_str().to_string()).or_insert_with(|| (Usage::default(), 0)).1 += count;
             }
             let mut per_bot_value = serde_json::Map::new();
             for (bot, (usage, runs)) in buckets {
@@ -196,6 +209,38 @@ pub fn usage_today_json(
         }
     }
     value
+}
+
+/// The run wire shape (`GET /api/runs`, §9 S6): the run's ledger row with
+/// bot, work, origin, model, tokens, cost, timestamps and the outcome
+/// derived from the referenced work's status.
+pub fn run_json(listing: &RunListing) -> Value {
+    let run = &listing.run;
+    let outcome = match listing.work_status {
+        Some(chepi_core::domain::WorkStatus::Done) => "ok",
+        Some(chepi_core::domain::WorkStatus::Failed) => "failed",
+        Some(chepi_core::domain::WorkStatus::Running) => "running",
+        None => {
+            if run.finished_at_secs.is_some() {
+                "ok"
+            } else {
+                "running"
+            }
+        }
+    };
+    json!({
+        "id": run.id,
+        "bot_id": run.bot.as_str(),
+        "work_id": run.work.as_ref().map(chepi_core::ids::WorkId::as_str),
+        "origin": run.origin,
+        "model": run.model,
+        "started_at": iso_utc(run.started_at_secs),
+        "finished_at": run.finished_at_secs.map(iso_utc),
+        "tokens_in": run.usage.input_tokens,
+        "tokens_out": run.usage.output_tokens,
+        "cost": run.usage.cost_micros as f64 / 1_000_000.0,
+        "outcome": outcome,
+    })
 }
 
 /// The routine wire shape (step 5): the SPA parses these keys defensively.

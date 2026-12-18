@@ -9,6 +9,7 @@
 //! enqueued.
 
 use strands::hooks::AgentStreamEvent;
+use strands::models::streaming::ModelStreamEvent;
 use strands::types::ToolResultStatus;
 
 use chepi_port::events::RuntimeEvent;
@@ -17,9 +18,19 @@ use chepi_port::events::RuntimeEvent;
 /// records with no chepi meaning (lifecycle noise, tool progress, …).
 pub fn map_event(event: &AgentStreamEvent) -> Option<RuntimeEvent> {
     match event {
-        AgentStreamEvent::ModelStreamUpdate(data) => data
-            .text_delta()
-            .map(|text| RuntimeEvent::MessageDelta { text: text.to_string() }),
+        AgentStreamEvent::ModelStreamUpdate(data) => match &data.event {
+            // Usage arrives once per model call, in the metadata event
+            // (§8: tokens from the strands `Usage`).
+            ModelStreamEvent::Metadata(metadata) => metadata.usage.as_ref().map(|usage| {
+                RuntimeEvent::Usage {
+                    input_tokens: usage.input_tokens,
+                    output_tokens: usage.output_tokens,
+                }
+            }),
+            _ => data
+                .text_delta()
+                .map(|text| RuntimeEvent::MessageDelta { text: text.to_string() }),
+        },
         AgentStreamEvent::BeforeToolCall(data) => Some(RuntimeEvent::ToolStarted {
             name: data.tool_use.name.clone(),
             id: data.tool_use.tool_use_id.clone(),
@@ -43,7 +54,8 @@ mod tests {
         AfterToolCallEventData, BeforeToolCallEventData, ModelStreamUpdateEventData,
     };
     use strands::models::streaming::{
-        ContentBlockDelta, ModelContentBlockDeltaEvent, ModelMessageStartEvent, TextDelta,
+        ContentBlockDelta, ModelContentBlockDeltaEvent, ModelMessageStartEvent, ModelMetadataEvent,
+        ModelStreamEvent, TextDelta,
     };
     use strands::types::{Message, Role, StopReason, ToolResultBlock, ToolResultContent, ToolUse};
     use strands::AgentResult;
@@ -130,6 +142,33 @@ mod tests {
         let mapped = map_event(&event).unwrap();
         assert_eq!(mapped, RuntimeEvent::WorkFinished { result: "all done".to_string() });
         assert_eq!(mapped.sse_kind(), "work.finished");
+    }
+
+    #[test]
+    fn the_metadata_usage_becomes_a_usage_event() {
+        let event = AgentStreamEvent::ModelStreamUpdate(ModelStreamUpdateEventData::new(
+            ModelStreamEvent::Metadata(
+                ModelMetadataEvent::new().with_usage(strands::models::streaming::Usage::new(120, 30, 150)),
+            )
+            .into(),
+        ));
+        let mapped = map_event(&event).unwrap();
+        assert_eq!(
+            mapped,
+            RuntimeEvent::Usage {
+                input_tokens: 120,
+                output_tokens: 30,
+            }
+        );
+        assert_eq!(mapped.sse_kind(), "usage.updated");
+    }
+
+    #[test]
+    fn metadata_without_usage_maps_to_nothing() {
+        let event = AgentStreamEvent::ModelStreamUpdate(ModelStreamUpdateEventData::new(
+            ModelStreamEvent::Metadata(ModelMetadataEvent::new()).into(),
+        ));
+        assert_eq!(map_event(&event), None);
     }
 
     #[test]
