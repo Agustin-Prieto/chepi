@@ -80,3 +80,28 @@ and the read-only work transcript view.
   started_at, finished_at, usage {tokens_in 39, tokens_out 437, cost 0}
   and the transcript carries the per-call usage row. Suite: 127 passed,
   0 failed, 2 ignored, 0 warnings; svelte-check 0/0.
+- L5 (evidence): independent verifier (gentle-ai-verify
+  mxsfp8t2-e-77mf) PASS: connection key only in the POST body (password
+  field, cleared on success, never displayed), runs/works APIs carry no
+  credentials, migration 0002 probed on a genuine v1 DB (upgrade +
+  row survival + idempotent), usage flow probed (multi-call sum equals
+  run row and transcript; failed run keeps accumulated usage), suite
+  127 passed + 2 ignored, 0 warnings, screens and links wired. Two
+  advisories: key stays in the masked field on a failed submit; the
+  transcript header origin falls back to "Work" because GET
+  /api/works/:id does not send `origin`.
+- L6 (evidence): native review of the step-6 candidate (lineage
+  review-cfa54b9da2b1f102, escalated item 2, lenses risk/resilience/
+  readability/reliability): APPROVED and acknowledged (authority
+  burned). No CRITICAL/BLOCKER. 11 advisories recorded as follow-ups:
+  finished_at derived from works.updated_at (same-clock drift risk),
+  TranscriptScreen reads status/text at the wrong level so a failed run
+  ends with a green "Run done" and successful runs get a spurious
+  trailing step (R3-transcript-finished-outcome, the notable one),
+  loadWork stale-response race (no request guard), failed per-call
+  usage insert dropped after accumulation (ledger vs run divergence,
+  R4-001), audit "today" filtered client-side vs server window,
+  activityLoaded dead state, work_status_from duplicate parser.
+  First capture: the resilience lens payload was rejected at admission
+  (incomplete JSON); fresh STATUS reoffered the slot and the group
+  re-captured cleanly.
