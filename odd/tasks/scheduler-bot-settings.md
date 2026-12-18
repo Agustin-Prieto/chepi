@@ -1,0 +1,64 @@
+# chepi step 5 — bot settings, routine scheduler, toggles
+
+Build-order step 5 from design.md §10: bot settings screen, the routine
+scheduler that fires due routines unattended, and the on/off toggles.
+
+## Specs
+
+- **S1 (routine semantics, §3/core):** a `Routine` is a scheduled job on a
+  bot with an on/off toggle independent of the bot's `enabled` flag:
+  "Routines have their own on/off toggles, independent of it." — "A
+  disabled routine is never due; an enabled one that never ran is due
+  now; otherwise it is due exactly when the cadence interval has
+  elapsed since the last run" (`chepi-core/src/routine.rs`).
+- **S2 (a routine fires, §5):** "1. Scheduler tick (state in SQLite)
+  sees a due routine → `Trigger::RoutineFired`. 2. Same pipeline, but
+  decides `Work` (own session). 3. Result appears in the bot's timeline
+  with a «Routine · 08:00» badge and a link to the work transcript."
+- **S3 (persistence, §7):** the `routines` table exists; the scheduler
+  updates `last_run` when a routine fires; timeline rows record origin
+  `routine`; a work transcript pointer and per-run usage are kept.
+- **S4 (API surface, §9):** `PATCH /api/routines/:id` (toggle; and
+  cadence/edit), plus `GET /api/routines?bot=…` and `POST /api/routines`
+  so the shell can list and create routines. Routines survive restarts;
+  a routine never fires when its bot is disabled or has no brain.
+- **S5 (shell, §9):** bot settings screen — "bot settings (persona,
+  brain, tools with `auto|ask|deny`, routines)" per artboard
+  `design/chepi-shell/04-bot-settings.html`; sidebar tab `Routines`
+  (toggles) replaces the read-only placeholder; a fired routine shows
+  its result in the timeline with a `Routine · HH:MM` origin badge and a
+  transcript link (the existing `WorkCard` handles non-chat origins).
+- **S6 (definition of done, §10):** "Runs on the DevBox at the end: first
+  unattended job" — a routine fires on its own cadence, without a human
+  typing, and its result lands in the bot's timeline.
+- **S7 (test strategy, §10):** "Core unit | bus guards, limits, routines,
+  workflows | pure, no IO" · "Runtime integration | bindings |
+  strands::testing::MockModel + FakeComputer" — daemon tests keep every
+  dependency faked.
+
+## Tasks
+
+- [ ] T1 — S1,S2,S3,S4 — chepi-daemon: scheduler (tick loop over the
+  store, `is_due` on the injected clock, fires the run pipeline as a
+  routine Work with origin `routine`, updates `last_run`), REST
+  `GET/POST /api/routines` + `PATCH /api/routines/:id` (replacing the
+  501), SSE events with origin; tests with fakes — worker — commit
+- [ ] T2 — S5 — SPA: bot settings screen per artboard 04 (persona, brain
+  + model picker, tools with auto/ask/deny, routines), sidebar Routines
+  tab with toggles + add; timeline routine badge — worker — commit
+- [ ] T3 — S7 — e2e: a routine fires on the fake clock, its events land
+  in order and the timeline row has origin routine — inline — commit
+- [ ] T4 — S6 — live: first unattended job on the devbox — inline with
+  the owner
+
+## Log
+
+- L1 (user, verbatim): «mergeado» (PR #6 merged; go-ahead for step 5 per
+  the agreed build-order flow).
+- L2 (context): main at 4777b23 has steps 1–4 (118 passed, 2 live tests
+  ignored); the `routines` table and repo already exist
+  (put/get/list_routines); `chepi-core::routine::Routine::is_due` is
+  the cadence rule; `PATCH /api/routines/:id` currently answers 501;
+  the SPA Routines/Usage tabs are read-only placeholders; the daemon
+  runs on the devbox at https://devbox.tail847dc8.ts.net/.
+- L3 (branch): `feat/scheduler-bot-settings` off `main` (4777b23).
