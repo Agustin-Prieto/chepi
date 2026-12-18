@@ -66,6 +66,7 @@ pub struct DaemonState {
     pub clock: Clock,
     works_started: AtomicU64,
     questions_created: AtomicU64,
+    routines_created: AtomicU64,
 }
 
 pub struct DaemonStateBuilder {
@@ -125,6 +126,13 @@ impl DaemonState {
         let n = self.questions_created.fetch_add(1, Ordering::SeqCst) + 1;
         format!("q-{}-{n}", (self.clock)())
     }
+
+    /// The next unique routine id: `r-<unix secs>-<counter>`, the same
+    /// restart safety work and question ids have.
+    pub fn next_routine_id(&self) -> String {
+        let n = self.routines_created.fetch_add(1, Ordering::SeqCst) + 1;
+        format!("r-{}-{n}", (self.clock)())
+    }
 }
 
 impl DaemonStateBuilder {
@@ -176,6 +184,7 @@ impl DaemonStateBuilder {
             decisions: std::sync::Mutex::new(HashMap::new()),
             works_started: AtomicU64::new(0),
             questions_created: AtomicU64::new(0),
+            routines_created: AtomicU64::new(0),
         }
     }
 }

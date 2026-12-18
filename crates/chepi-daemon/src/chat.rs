@@ -27,13 +27,41 @@ pub struct ChatStart {
     pub result: tokio::sync::oneshot::Receiver<Result<String, String>>,
 }
 
-/// Starts one chat run. Guards run here (enabled, brain, not already
-/// running); the run itself happens in a spawned task so the SSE stream
-/// can be consumed concurrently.
-pub fn start_chat(
+/// Where a run came from (design §7: timeline rows record their origin).
+/// The origin names the persisted timeline message rows and the `origin`
+/// field on the `work.finished` SSE event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunOrigin {
+    Chat,
+    Routine,
+}
+
+impl RunOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunOrigin::Chat => "chat",
+            RunOrigin::Routine => "routine",
+        }
+    }
+
+    fn message_origin(self) -> MessageOrigin {
+        match self {
+            RunOrigin::Chat => MessageOrigin::Chat,
+            RunOrigin::Routine => MessageOrigin::Routine,
+        }
+    }
+}
+
+/// Starts one run for `bot` with `content`, whatever the trigger (a chat
+/// message, a routine fire — design §5). Guards run here (enabled, brain,
+/// not already running); the run itself happens in a spawned task so the
+/// SSE stream can be consumed concurrently — a routine fire never waits
+/// for it.
+pub fn start_work_run(
     state: &Arc<DaemonState>,
     bot: Bot,
     content: String,
+    origin: RunOrigin,
 ) -> Result<ChatStart, ApiError> {
     if !bot.enabled {
         return Err(ApiError::conflict(format!("bot \"{}\" is disabled", bot.id)));
@@ -60,14 +88,22 @@ pub fn start_chat(
         status: WorkStatus::Running,
     };
     state.store.start_work(&work, now)?;
-    let chat = ensure_chat(&state.store, &bot.id, now)?;
+    // A chat shares the bot's persistent session («its mind», §5); a
+    // routine decides its own Work (§5 "a routine fires") and does not
+    // turn the conversation.
+    let chat = match origin {
+        RunOrigin::Chat => Some(ensure_chat(&state.store, &bot.id, now)?),
+        RunOrigin::Routine => None,
+    };
     // The user turn lands before the loop starts (§7: timeline rows record
-    // their origin and the work that produced them).
+    // their origin and the work that produced them). For a routine the
+    // content is the routine's label — the task instruction sent to the
+    // bot (e.g. "Morning briefing" makes the bot do its briefing).
     state.store.append_message(&MessageRecord {
         id: None,
         bot: bot.id.clone(),
-        chat: Some(chat.id.clone()),
-        origin: MessageOrigin::Chat,
+        chat: chat.as_ref().map(|chat| chat.id.clone()),
+        origin: origin.message_origin(),
         work: Some(work.id.clone()),
         role: MessageRole::User,
         text: content.clone(),
@@ -79,7 +115,7 @@ pub fn start_chat(
         .append_transcript(&work.id, &json!({"type": "work.started", "at": now}), now)?;
     state.hub.send(
         "work.started",
-        json!({"bot_id": bot.id.as_str(), "id": work.id.as_str()}),
+        json!({"bot_id": bot.id.as_str(), "id": work.id.as_str(), "origin": origin.as_str()}),
     );
     state.hub.send(
         "bot.status",
@@ -91,7 +127,7 @@ pub fn start_chat(
     let run_bot = bot.clone();
     let run_work = work.clone();
     tokio::spawn(async move {
-        let outcome = run(state, run_bot, run_work, chat, content).await;
+        let outcome = run(state, run_bot, run_work, chat, content, origin).await;
         let _ = result_tx.send(outcome);
     });
     Ok(ChatStart {
@@ -107,8 +143,9 @@ async fn run(
     state: Arc<DaemonState>,
     bot: Bot,
     work: Work,
-    chat: ChatSession,
+    chat: Option<ChatSession>,
     content: String,
+    origin: RunOrigin,
 ) -> Result<String, String> {
     let started = (state.clock)();
     let streamed = Arc::new(Mutex::new(String::new()));
@@ -245,7 +282,7 @@ async fn run(
     let computer = match (state.computers)(&bot) {
         Ok(computer) => computer,
         Err(reason) => {
-            return fail_run(&state, &bot, &work, started, reason).await;
+            return fail_run(&state, &bot, &work, started, reason, origin).await;
         }
     };
     let deps = RuntimeDeps {
@@ -261,10 +298,10 @@ async fn run(
     let outcome = match runtime.execute(&work, &content).await {
         Ok(result) => result,
         Err(error) => {
-            return fail_run(&state, &bot, &work, started, error.message).await;
+            return fail_run(&state, &bot, &work, started, error.message, origin).await;
         }
     };
-    finish_run(&state, &bot, &work, &chat, started, outcome).await;
+    finish_run(&state, &bot, &work, &chat, started, outcome, origin).await;
     Ok(streamed.lock().unwrap().clone())
 }
 
@@ -277,6 +314,7 @@ async fn fail_run(
     work: &Work,
     started: u64,
     reason: String,
+    origin: RunOrigin,
 ) -> Result<String, String> {
     let now = (state.clock)();
     let text = format!("Run failed: {reason}");
@@ -300,7 +338,7 @@ async fn fail_run(
         json!({
             "bot_id": bot.id.as_str(),
             "id": work.id.as_str(),
-            "origin": "chat",
+            "origin": origin.as_str(),
             "result": {"text": text, "status": "failed"},
         }),
     );
@@ -313,9 +351,10 @@ async fn finish_run(
     state: &Arc<DaemonState>,
     bot: &Bot,
     work: &Work,
-    chat: &ChatSession,
+    chat: &Option<ChatSession>,
     started: u64,
     result: String,
+    origin: RunOrigin,
 ) {
     let now = (state.clock)();
     // The runtime does not report usage in this build step; the ledger
@@ -344,8 +383,8 @@ async fn finish_run(
         .append_message(&MessageRecord {
             id: None,
             bot: bot.id.clone(),
-            chat: Some(chat.id.clone()),
-            origin: MessageOrigin::Chat,
+            chat: chat.as_ref().map(|chat| chat.id.clone()),
+            origin: origin.message_origin(),
             work: Some(work.id.clone()),
             role: MessageRole::Assistant,
             text: result.clone(),
@@ -357,9 +396,13 @@ async fn finish_run(
             eprintln!("chepi-daemon: could not append the reply row: {error}");
             String::new()
         });
-    let mut chat = chat.clone();
-    chat.turns += 1;
-    let _ = state.store.put_chat(&chat, now);
+    // Only a chat turns the bot's persistent session; a routine's own
+    // Work does not (§5 "a routine fires": own session).
+    if let Some(chat) = chat {
+        let mut chat = chat.clone();
+        chat.turns += 1;
+        let _ = state.store.put_chat(&chat, now);
+    }
     let _ = state.store.set_work_status(&work.id, WorkStatus::Done, now);
     let _ = state.store.append_transcript(
         &work.id,
@@ -380,7 +423,7 @@ async fn finish_run(
         json!({
             "bot_id": bot.id.as_str(),
             "id": work.id.as_str(),
-            "origin": "chat",
+            "origin": origin.as_str(),
             "result": {"text": result, "status": "done"},
         }),
     );
