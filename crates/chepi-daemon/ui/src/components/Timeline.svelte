@@ -32,6 +32,19 @@
 			<span>{bot.provider ?? 'no provider'}{bot.model ? ` · ${bot.model}` : ''}</span>
 			<span class="sep" aria-hidden="true">·</span>
 			<span>{bot.computer ?? 'no computer'}{bot.workdir ? ` ${bot.workdir}` : ''}</span>
+			<span class="sep" aria-hidden="true">·</span>
+			<button
+				class="gear"
+				type="button"
+				aria-label="Bot settings"
+				title="Bot settings"
+				onclick={() => store.openBotSettings(bot.id)}
+			>
+				<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+					<circle cx="8" cy="8" r="2.4" />
+					<path d="M8 1.4v2.2M8 12.4v2.2M1.4 8h2.2M12.4 8h2.2M3.4 3.4l1.6 1.6M11 11l1.6 1.6M12.6 3.4 11 5M5 11l-1.6 1.6" />
+				</svg>
+			</button>
 		</div>
 
 		{#each entries as entry (entry.key)}

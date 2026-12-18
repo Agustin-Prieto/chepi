@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { fmtCost, fmtSince, fmtTokens } from '../lib/format';
+	import { fmtCadence, fmtCost, fmtRel, fmtSince, fmtTokens } from '../lib/format';
 	import { store } from '../lib/store.svelte';
 
 	let tab = $state<'status' | 'routines' | 'usage'>('status');
@@ -7,6 +7,12 @@
 	const bot = $derived(store.activeBot);
 	const running = $derived(bot ? store.runningFor(bot.id) : []);
 	const botUsage = $derived(bot ? store.data.usage_today.per_bot?.[bot.id] : undefined);
+	const routines = $derived(bot ? store.routinesFor(bot.id) : []);
+
+	// Load (or refresh) the active bot's routines when the tab opens.
+	$effect(() => {
+		if (tab === 'routines' && bot) void store.ensureRoutines(bot.id);
+	});
 
 	function onTabKey(e: KeyboardEvent): void {
 		if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
@@ -75,10 +81,40 @@
 		</div>
 
 		<div class="panel" role="tabpanel" id="panel-routines" aria-labelledby="tab-routines" hidden={tab !== 'routines'}>
-			<section>
-				<h2>Routines</h2>
-				<p class="side-note">Routines are read-only in this build — scheduling and toggles arrive with step 5.</p>
-			</section>
+			{#if bot}
+				<section>
+					<h2>{bot.name} routines</h2>
+					{#if !store.routinesLoaded[bot.id] && store.routinesLoading}
+						<p class="side-note">Loading…</p>
+					{:else if routines.length}
+						{#each routines as r (r.id)}
+							<div class="routine">
+								<div class="info">
+									<div class="name">{r.label}</div>
+									<div class="sched">{fmtCadence(r.every_secs)}</div>
+									<div class="last">last run: {fmtRel(r.last_run)}</div>
+								</div>
+								<button
+									class="switch"
+									role="switch"
+									aria-checked={r.enabled}
+									aria-label="{r.label} on/off"
+									type="button"
+									onclick={() => store.toggleRoutine(bot.id, r)}
+								></button>
+							</div>
+						{/each}
+					{:else}
+						<p class="side-note">No routines yet.</p>
+						<p class="side-hint">
+							Add one in
+							<button class="linklike" type="button" onclick={() => store.openBotSettings(bot.id)}>bot settings</button>.
+						</p>
+					{/if}
+				</section>
+			{:else}
+				<p class="side-note">{store.loaded ? 'Select a bot from the rail.' : 'Connecting…'}</p>
+			{/if}
 		</div>
 
 		<div class="panel" role="tabpanel" id="panel-usage" aria-labelledby="tab-usage" hidden={tab !== 'usage'}>

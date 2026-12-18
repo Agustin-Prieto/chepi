@@ -17,6 +17,28 @@ export interface Bot {
 	workdir?: string | null;
 	/** server-reported state label ('idle', …); running is derived here */
 	status?: string | null;
+	/** persona instructions (returned by /api/state once the daemon exposes them) */
+	instructions?: string;
+	/** enabled tools with their permission policy */
+	tools?: ToolRow[];
+}
+
+export type ToolPolicy = 'auto' | 'ask' | 'deny';
+
+export interface ToolRow {
+	tool: string;
+	policy: ToolPolicy;
+}
+
+export interface Routine {
+	id: string;
+	bot_id: string;
+	label: string;
+	enabled: boolean;
+	/** cadence: due again this many seconds after the last run */
+	every_secs: number;
+	/** unix seconds of the last run, or null when it never ran */
+	last_run: number | null;
 }
 
 export interface Caterva {
@@ -92,6 +114,8 @@ export interface WorkResult {
 	text?: string;
 	/** e.g. '9.2k in · 640 out · $0.021' */
 	usage?: string;
+	/** finish time as ISO (unix seconds are normalized on arrival) */
+	at?: string;
 }
 
 export type Entry =
