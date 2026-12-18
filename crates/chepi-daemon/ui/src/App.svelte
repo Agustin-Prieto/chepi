@@ -6,6 +6,9 @@
 	import ChatScreen from './components/ChatScreen.svelte';
 	import CreateBotScreen from './components/CreateBotScreen.svelte';
 	import BotSettingsScreen from './components/BotSettingsScreen.svelte';
+	import ActivityScreen from './components/ActivityScreen.svelte';
+	import TranscriptScreen from './components/TranscriptScreen.svelte';
+	import ConnectionsScreen from './components/ConnectionsScreen.svelte';
 	import RightSidebar from './components/RightSidebar.svelte';
 	import AuthPrompt from './components/AuthPrompt.svelte';
 
@@ -81,10 +84,18 @@
 		<CreateBotScreen initialCatervaId={store.createCatervaId} />
 	{:else if store.screen === 'bot-settings' && store.activeBot}
 		<BotSettingsScreen bot={store.activeBot} />
+	{:else if store.screen === 'activity'}
+		<ActivityScreen />
+	{:else if store.screen === 'transcript'}
+		<TranscriptScreen />
+	{:else if store.screen === 'connections'}
+		<ConnectionsScreen />
 	{:else}
 		<ChatScreen />
 	{/if}
-	{#if !store.narrow}
+	<!-- The new screens carry their own contextual sidebars (By bot/Periods,
+	     Run/Usage, Auth/Keychain); the bot sidebar stays on the chat screens. -->
+	{#if !store.narrow && (store.screen === 'chat' || store.screen === 'create-bot' || store.screen === 'bot-settings')}
 		<RightSidebar />
 	{/if}
 </div>

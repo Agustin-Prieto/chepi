@@ -1,3 +1,5 @@
+import type { UsageBucket, UsageTotals } from './types';
+
 export function fmtCost(v?: number | null): string {
 	if (v == null || Number.isNaN(v)) return '$0.00';
 	return `$${v.toFixed(2)}`;
@@ -68,6 +70,36 @@ export function parseCadence(text: string): number | null {
 	const unit = m[2]!;
 	const mult = unit.startsWith('s') ? 1 : unit.startsWith('m') ? 60 : unit.startsWith('h') ? 3600 : 86400;
 	return n > 0 ? n * mult : null;
+}
+
+/** HH:MM:SS clock, for transcript steps and run starts. */
+export function fmtClockSec(iso?: string | null): string {
+	if (!iso) return '';
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return '';
+	return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(
+		d.getSeconds()
+	).padStart(2, '0')}`;
+}
+
+/** Elapsed between two stamps; keeps counting from now while the end is missing. */
+export function fmtSpan(startIso?: string | null, endIso?: string | null): string {
+	if (!startIso) return '';
+	const start = new Date(startIso).getTime();
+	if (Number.isNaN(start)) return '';
+	const end = endIso ? new Date(endIso).getTime() : Date.now();
+	if (Number.isNaN(end)) return '';
+	return fmtElapsed(end - start);
+}
+
+/** The 'X in · Y out · $Z' usage line from a structured bucket. */
+export function fmtUsageLine(usage?: UsageTotals | UsageBucket | null): string {
+	if (!usage) return '';
+	const parts: string[] = [];
+	if (usage.tokens_in != null) parts.push(`${fmtTokens(usage.tokens_in)} in`);
+	if (usage.tokens_out != null) parts.push(`${fmtTokens(usage.tokens_out)} out`);
+	if (usage.cost != null && usage.cost > 0) parts.push(fmtCost(usage.cost));
+	return parts.join(' · ');
 }
 
 /** Relative time for a unix-seconds last_run stamp. */

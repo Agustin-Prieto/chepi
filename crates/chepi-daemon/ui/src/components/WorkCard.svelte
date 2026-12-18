@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { fmtClock } from '../lib/format';
+	import { fmtClock, fmtUsageLine } from '../lib/format';
+	import { store } from '../lib/store.svelte';
 	import type { WorkResult } from '../lib/types';
 
 	let { work }: { work: WorkResult } = $props();
@@ -11,8 +12,13 @@
 			: (work.origin ?? 'work')
 	);
 
-	function dead(e: Event): void {
+	// The usage line: pre-formatted when the event carried one, built from
+	// the structured totals (work.finished, step 6) otherwise.
+	const usageLine = $derived(work.usage ?? fmtUsageLine(work.usage_totals));
+
+	function openTranscript(e: Event): void {
 		e.preventDefault();
+		store.openTranscript(work.id);
 	}
 </script>
 
@@ -24,8 +30,8 @@
 		</div>
 		{#if work.text}<p>{work.text}</p>{/if}
 		<div class="work-foot">
-			<a href="#transcript" title="Work transcripts open in step 6" onclick={dead}>View transcript</a>
-			{#if work.usage}<span class="usage">{work.usage}</span>{/if}
+			<a href="#transcript" title="Open the run transcript" onclick={openTranscript}>View transcript</a>
+			{#if usageLine}<span class="usage">{usageLine}</span>{/if}
 		</div>
 	</div>
 </article>

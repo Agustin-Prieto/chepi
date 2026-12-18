@@ -1,18 +1,24 @@
-import { api, ApiError, type CreateBotPayload, type PatchBotPayload } from './api';
+import { api, ApiError, type CreateBotPayload, type CreateConnectionPayload, type PatchBotPayload } from './api';
+import { fmtUsageLine } from './format';
 import { connectSSE, type SseHandle } from './sse';
 import type {
 	AppState,
+	AuditRow,
 	Bot,
 	Connection,
+	ConnectionTestResult,
 	Entry,
 	Question,
 	Routine,
+	RunRow,
 	SSEEvent,
 	ToolCall,
 	ToolPolicy,
 	ToolRow,
 	ToolStatus,
-	UsageToday
+	UsageToday,
+	UsageTotals,
+	WorkDetail
 } from './types';
 
 // ── Defensive parsing ───────────────────────────────────────
@@ -141,6 +147,61 @@ function parseConnection(raw: unknown, i: number): Connection {
 	};
 }
 
+function parseRun(raw: unknown, i: number): RunRow {
+	const r = asRecord(raw);
+	return {
+		id: optString(r['id']) ?? `run-${i}`,
+		bot_id: optString(r['bot_id']) ?? optString(r['botId']) ?? '',
+		work_id: optString(r['work_id']) ?? optString(r['workId']) ?? optString(r['work']) ?? null,
+		origin: optString(r['origin']),
+		model: optString(r['model']),
+		started_at: optTime(r['started_at']) ?? optTime(r['startedAt']) ?? optTime(r['at']),
+		finished_at: optTime(r['finished_at']) ?? optTime(r['finishedAt']),
+		tokens_in: asNumber(r['tokens_in']) ?? asNumber(r['tokensIn']) ?? 0,
+		tokens_out: asNumber(r['tokens_out']) ?? asNumber(r['tokensOut']) ?? 0,
+		cost: typeof r['cost'] === 'number' ? r['cost'] : undefined,
+		outcome: optString(r['outcome'])
+	};
+}
+
+function parseAudit(raw: unknown, i: number): AuditRow {
+	const r = asRecord(raw);
+	return {
+		id: optString(r['id']) ?? `audit-${i}`,
+		at: optTime(r['at']),
+		bot: optString(r['bot']),
+		what: optString(r['what']),
+		computer: optString(r['computer']),
+		outcome: optString(r['outcome'])
+	};
+}
+
+function parseUsageTotals(raw: unknown): UsageTotals | undefined {
+	const r = asRecord(raw);
+	if (!Object.keys(r).length) return undefined;
+	return {
+		tokens_in: asNumber(r['tokens_in']) ?? asNumber(r['tokensIn']),
+		tokens_out: asNumber(r['tokens_out']) ?? asNumber(r['tokensOut']),
+		cost: typeof r['cost'] === 'number' ? r['cost'] : undefined
+	};
+}
+
+function parseWorkDetail(raw: unknown, fallbackId: string): WorkDetail {
+	const r = asRecord(raw);
+	return {
+		id: optString(r['id']) ?? fallbackId,
+		bot_id: optString(r['bot_id']) ?? optString(r['botId']) ?? '',
+		status: optString(r['status']),
+		title: optString(r['title']),
+		started_at: optTime(r['started_at']) ?? optTime(r['startedAt']),
+		finished_at: optTime(r['finished_at']) ?? optTime(r['finishedAt']),
+		origin: optString(r['origin']),
+		transcript: asArray(r['transcript'], (row) => asRecord(row)),
+		transcript_lines: asNumber(r['transcript_lines']) ?? asNumber(r['transcriptLines']),
+		usage: parseUsageTotals(r['usage'])
+	};
+}
+
 function parseQuestion(raw: unknown, botId: string): Question | null {
 	const r = asRecord(raw);
 	const id = optString(r['id']);
@@ -158,7 +219,7 @@ function parseQuestion(raw: unknown, botId: string): Question | null {
 
 // ── Store ───────────────────────────────────────────────────
 
-export type Screen = 'chat' | 'create-bot' | 'bot-settings';
+export type Screen = 'chat' | 'create-bot' | 'bot-settings' | 'activity' | 'transcript' | 'connections';
 export type SseState = 'connecting' | 'open' | 'reconnecting';
 
 let entrySeq = 0;
@@ -174,6 +235,14 @@ class AppStore {
 	screen = $state<Screen>('chat');
 	createCatervaId = $state<string | null>(null);
 	connections = $state<Connection[]>([]);
+	runs = $state<RunRow[]>([]);
+	audit = $state<AuditRow[]>([]);
+	activityLoaded = $state(false);
+	activityLoading = $state(false);
+	activeWorkId = $state<string | null>(null);
+	workDetail = $state<WorkDetail | null>(null);
+	workDetailLoading = $state(false);
+	workDetailError = $state<string | null>(null);
 	narrow = $state(false);
 	drawerOpen = $state(false);
 	needsToken = $state(false);
@@ -269,6 +338,39 @@ class AppStore {
 		}
 	}
 
+	/** Add a connection (the key travels only in the POST body), then reload the list. */
+	async createConnection(payload: CreateConnectionPayload): Promise<boolean> {
+		try {
+			await api.createConnection(payload);
+			const raw = await api.connections();
+			this.connections = asArray(raw, parseConnection);
+			this.lastError = null;
+			return true;
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 401) this.needsToken = true;
+			else this.lastError = err instanceof Error ? err.message : String(err);
+			return false;
+		}
+	}
+
+	/** POST /api/connections/:id/test → {ok, provider, error}; null on a transport failure. */
+	async testConnection(id: string): Promise<ConnectionTestResult | null> {
+		try {
+			const res = await api.testConnection(id);
+			const r = asRecord(res);
+			this.lastError = null;
+			return {
+				ok: r['ok'] === true,
+				provider: optString(r['provider']),
+				error: optString(r['error'])
+			};
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 401) this.needsToken = true;
+			else this.lastError = err instanceof Error ? err.message : String(err);
+			return null;
+		}
+	}
+
 	selectBot(id: string): void {
 		this.activeBotId = id;
 		this.screen = 'chat';
@@ -285,6 +387,80 @@ class AppStore {
 		if (botId) this.activeBotId = botId;
 		this.screen = 'bot-settings';
 		if (this.narrow) this.drawerOpen = false;
+	}
+
+	openActivity(): void {
+		this.screen = 'activity';
+		if (this.narrow) this.drawerOpen = false;
+		void this.refreshActivity();
+	}
+
+	openConnections(): void {
+		this.screen = 'connections';
+		if (this.narrow) this.drawerOpen = false;
+		void this.ensureConnections();
+	}
+
+	openTranscript(workId: string): void {
+		this.activeWorkId = workId;
+		this.screen = 'transcript';
+		if (this.narrow) this.drawerOpen = false;
+		void this.loadWork(workId);
+	}
+
+	/** Back to the timeline of the run's bot (the transcript's back link). */
+	backToTimeline(): void {
+		const botId = this.workDetail?.bot_id;
+		if (botId && this.data.bots.some((b) => b.id === botId)) this.activeBotId = botId;
+		this.screen = 'chat';
+		this.workDetail = null;
+		this.workDetailError = null;
+		if (this.narrow) this.drawerOpen = false;
+	}
+
+	botName(id?: string | null): string {
+		if (!id) return '';
+		return this.data.bots.find((b) => b.id === id)?.name ?? id;
+	}
+
+	// ── Activity (GET /api/runs, /api/audit, /api/usage) ─────
+
+	async refreshActivity(): Promise<void> {
+		if (this.activityLoading) return;
+		this.activityLoading = true;
+		try {
+			const [runs, audit, usage] = await Promise.all([api.runs(), api.audit(), api.usageToday()]);
+			this.runs = asArray(runs, parseRun);
+			this.audit = asArray(audit, parseAudit);
+			this.data.usage_today = { ...this.data.usage_today, ...parseUsage(usage) };
+			this.activityLoaded = true;
+			this.lastError = null;
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 401) this.needsToken = true;
+			else this.lastError = err instanceof Error ? err.message : String(err);
+		} finally {
+			this.activityLoading = false;
+		}
+	}
+
+	// ── Work transcript (GET /api/works/:id) ─────────────────
+
+	async loadWork(id: string): Promise<void> {
+		this.workDetailLoading = true;
+		this.workDetailError = null;
+		try {
+			const raw = await api.work(id);
+			this.workDetail = parseWorkDetail(raw, id);
+			this.lastError = null;
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 401) {
+				this.needsToken = true;
+			} else {
+				this.workDetailError = err instanceof Error ? err.message : String(err);
+			}
+		} finally {
+			this.workDetailLoading = false;
+		}
 	}
 
 	// ── Bot settings (PATCH /api/bots/:id) ──────────────────
@@ -597,6 +773,10 @@ class AppStore {
 				// (message.done); a work card repeating the same text would show the
 				// reply twice. Failed turns keep the card: they have no reply.
 				if (target && text && !(origin === 'chat' && status !== 'failed')) {
+					// work.finished carries the run's usage summary as an object
+					// (step 6); a plain string stays a plain string.
+					const usageRaw = result['usage'];
+					const usageTotals = parseUsageTotals(usageRaw);
 					this.#push(target, {
 						key: nextKey('work'),
 						kind: 'work',
@@ -607,7 +787,8 @@ class AppStore {
 							origin,
 							title: optString(ev['title']) ?? optString(result['title']) ?? w.title ?? undefined,
 							text,
-							usage: optString(result['usage']) ?? undefined,
+							usage: usageTotals ? fmtUsageLine(usageTotals) : (optString(usageRaw) ?? undefined),
+							usage_totals: usageTotals,
 							at
 						}
 					});
@@ -617,6 +798,8 @@ class AppStore {
 			case 'usage.updated': {
 				const usage = parseUsage(ev['usage'] ?? payload['usage'] ?? payload);
 				this.data.usage_today = { ...this.data.usage_today, ...usage };
+				// The Activity screen keeps its runs/audit fresh after every run.
+				if (this.screen === 'activity') void this.refreshActivity();
 				return;
 			}
 			case 'bot.status': {

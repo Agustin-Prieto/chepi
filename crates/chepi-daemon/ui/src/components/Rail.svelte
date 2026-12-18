@@ -41,8 +41,14 @@
 		return store.screen === 'create-bot' && store.createCatervaId === catervaId;
 	}
 
-	function dead(e: Event): void {
+	function openConnections(e: Event): void {
 		e.preventDefault();
+		store.openConnections();
+	}
+
+	function openActivity(e: Event): void {
+		e.preventDefault();
+		store.openActivity();
 	}
 </script>
 
@@ -124,8 +130,16 @@
 			<b>{fmtCost(store.data.usage_today.cost)}</b> today · {store.data.usage_today.runs ?? 0} runs
 		</div>
 		<div class="links">
-			<a href="#connections" title="Connections — coming in a later step" onclick={dead}>Connections</a>
-			<a href="#activity" title="Activity — coming in step 6" onclick={dead}>Activity</a>
+			<a
+				href="#connections"
+				aria-current={store.screen === 'connections' ? 'page' : undefined}
+				onclick={openConnections}>Connections</a
+			>
+			<a
+				href="#activity"
+				aria-current={store.screen === 'activity' ? 'page' : undefined}
+				onclick={openActivity}>Activity</a
+			>
 		</div>
 		<span class="sse" class:reconnecting={store.sseStatus !== 'open'}>
 			<span class="dot" class:on={store.sseStatus === 'open'}></span>
