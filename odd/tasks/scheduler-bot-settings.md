@@ -71,3 +71,11 @@ scheduler that fires due routines unattended, and the on/off toggles.
   instructions/tools (settings screen seeds them blank, dirty-tracking
   avoids accidental wipes); store lacks list_all_routines (daemon
   iterates bots); GET /api/routines?bot=<unknown> returns [].
+- L5 (evidence, T4 live): release daemon rebuilt with the scheduler and
+  restarted on the devbox (state dir ~/.local/state/chepi). Routine
+  r-1797562836-1 created via POST /api/routines for bot engineer
+  ("Decime la hora actual y una frase corta de buenos días.", every_secs
+  3600, last_run null). Within the 15s tick it fired unattended:
+  last_run = 1797562845, work w-1797562845-1 done, transcript written
+  with a real Nan (glm5.3-flash) reply. SPA served with the step-5
+  build (index-BtHUgVob.js: bot settings + Routines tab).
