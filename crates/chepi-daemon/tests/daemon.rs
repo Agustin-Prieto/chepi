@@ -1,0 +1,1013 @@
+//! Offline daemon tests (S2, S3, S6): every external dependency is a
+//! fake — `strands::testing::MockModel` for the brain, `FakeComputer`,
+//! `FakeKeySource`, a fake connection tester — and the store lives in a
+//! temp state dir. No network, no real LLM. Requests go through axum's
+//! `oneshot`; the SSE stream is read from the wire on `/api/events`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use futures::StreamExt;
+use serde_json::{Value, json};
+use strands::models::Model;
+use strands::testing::{MockModel, MockTurn};
+use strands::types::{ContentBlock, ToolUseBlock};
+use tower::ServiceExt;
+
+use chepi_daemon::config::DaemonConfig;
+use chepi_daemon::hub::Hub;
+use chepi_daemon::routes::router;
+use chepi_daemon::state::{ConnectionTestOutcome, DaemonState};
+use chepi_daemon::ModelSeam;
+use chepi_core::domain::{Work, WorkStatus};
+use chepi_core::ids::{BotId, WorkId};
+use chepi_port::computer::Computer;
+use chepi_port::fakes::{FakeComputer, FakeKeySource};
+use chepi_store::{Store, StoreConfig};
+
+const TOKEN: &str = "test-token";
+
+/// A temp state dir under the system temp dir, removed on teardown.
+struct Scratch(PathBuf);
+
+static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+impl Scratch {
+    fn new() -> Self {
+        let n = SCRATCH_SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("chepi-daemon-test-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+type TestComputer = Arc<FakeComputer>;
+type TestedConnections = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// The harness: a daemon state with every fake injected and the real
+/// router over it. `ui_dist` points outside the worktree so static
+/// serving is never exercised here.
+struct Harness {
+    app: Router,
+    state: Arc<DaemonState>,
+    computer: TestComputer,
+    keys: Arc<FakeKeySource>,
+    tested: TestedConnections,
+    _scratch: Scratch,
+}
+
+impl Harness {
+    fn new(models: ModelSeam) -> Self {
+        Self::with_computer(models, Arc::new(FakeComputer::new()))
+    }
+
+    /// A harness whose computer was built (and seeded) by the test.
+    fn with_computer(models: ModelSeam, computer: TestComputer) -> Self {
+        let scratch = Scratch::new();
+        let store = Store::open(StoreConfig {
+            db_path: scratch.0.join("chepi.db"),
+            state_dir: scratch.0.clone(),
+        })
+        .unwrap();
+        let keys = Arc::new(FakeKeySource::new());
+        let tested: TestedConnections = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let state = DaemonState::builder(Arc::new(store), TOKEN)
+            .keys(Arc::clone(&keys) as Arc<dyn chepi_port::keys::KeySource>)
+            .models(models)
+            .computers({
+                let computer = Arc::clone(&computer);
+                Arc::new(move |_| Ok(Arc::clone(&computer) as Arc<dyn Computer>))
+            })
+            .connection_test({
+                let tested = Arc::clone(&tested);
+                Arc::new(move |id: &str, _model: Option<String>| {
+                    let tested = Arc::clone(&tested);
+                    let id = id.to_string();
+                    Box::pin(async move {
+                        tested.lock().unwrap().push(id.clone());
+                        ConnectionTestOutcome {
+                            ok: true,
+                            provider: Some("openai_compatible".to_string()),
+                            error: None,
+                        }
+                    })
+                })
+            })
+            .build();
+        let state = Arc::new(state);
+        let app = router(Arc::clone(&state), Path::new("/nonexistent-ui"));
+        Self {
+            app,
+            state,
+            computer,
+            keys,
+            tested,
+            _scratch: scratch,
+        }
+    }
+}
+
+fn seam(model: MockModel) -> ModelSeam {
+    Arc::new(move |_| Ok(Arc::new(model.clone()) as Arc<dyn Model>))
+}
+
+/// A plain chat bot: brain only, no tools.
+fn simple_model() -> ModelSeam {
+    seam(MockModel::new().with_turn("hello from the fake model"))
+}
+
+// ── Request helpers ─────────────────────────────────────────
+
+async fn send(app: &Router, req: Request<Body>) -> axum::response::Response {
+    app.clone().oneshot(req).await.unwrap()
+}
+
+fn request(method: &str, uri: &str, token: Option<&str>, body: Option<Value>) -> Request<Body> {
+    let mut builder = Request::builder().method(method).uri(uri);
+    if let Some(token) = token {
+        builder = builder.header("authorization", format!("Bearer {token}"));
+    }
+    match body {
+        Some(body) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    }
+}
+
+async fn json_body(response: axum::response::Response) -> Value {
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+}
+
+async fn send_json(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let response = send(app, request(method, uri, Some(TOKEN), body)).await;
+    let status = response.status();
+    (status, json_body(response).await)
+}
+
+// ── SSE reader ──────────────────────────────────────────────
+
+/// Connects to `/api/events` with the token as a query parameter and
+/// collects `(kind, payload)` pairs from the wire until `stop` holds or
+/// the deadline passes.
+fn spawn_sse_reader(
+    app: Router,
+    stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync>,
+) -> tokio::task::JoinHandle<Vec<(String, Value)>> {
+    tokio::spawn(async move {
+        let req = request("GET", "/api/events?token=test-token", None, None);
+        let response = app.oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(content_type.starts_with("text/event-stream"), "{content_type}");
+
+        let mut stream = response.into_body().into_data_stream();
+        let mut buffer = String::new();
+        let mut events: Vec<(String, Value)> = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            match tokio::time::timeout(Duration::from_millis(200), stream.next()).await {
+                Ok(Some(Ok(bytes))) => buffer.push_str(&String::from_utf8_lossy(&bytes)),
+                Ok(Some(Err(_))) | Ok(None) => break,
+                Err(_) => continue,
+            }
+            while let Some(sep) = buffer.find("\n\n") {
+                let block: String = buffer.drain(..sep + 2).collect();
+                let Some(data) = block
+                    .lines()
+                    .find_map(|line| line.strip_prefix("data: "))
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let Ok(payload) = serde_json::from_str::<Value>(&data) else {
+                    continue;
+                };
+                let kind = payload["type"].as_str().unwrap_or_default().to_string();
+                events.push((kind, payload));
+                if stop(&events[events.len() - 1]) {
+                    return events;
+                }
+            }
+        }
+        events
+    })
+}
+
+async fn wait_for_subscribers(hub: &Hub) {
+    for _ in 0..2000 {
+        if hub.subscribers() > 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("no SSE subscriber connected");
+}
+
+/// Creates a bot with a brain through the API and returns its id.
+async fn create_bot(h: &Harness, name: &str, tools: Value) -> String {
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        "/api/bots",
+        Some(json!({
+            "name": name,
+            "caterva_id": "home",
+            "provider": "conn-1",
+            "model": "nan/large",
+            "tools": tools,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["bot"]["id"].as_str().unwrap().to_string()
+}
+
+// ── Auth (S2) ───────────────────────────────────────────────
+
+#[tokio::test]
+async fn missing_or_wrong_token_is_401_and_a_valid_token_passes() {
+    let h = Harness::new(simple_model());
+
+    let no_token = send(&h.app, request("GET", "/api/state", None, None)).await;
+    assert_eq!(no_token.status(), StatusCode::UNAUTHORIZED);
+
+    let wrong = send(&h.app, request("GET", "/api/state", Some("nope"), None)).await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+    let ok = send(&h.app, request("GET", "/api/state", Some(TOKEN), None)).await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    let body = json_body(ok).await;
+    assert!(body["bots"].is_array(), "{body}");
+    assert!(body["catervas"].is_array(), "{body}");
+    assert!(body["running_works"].is_array(), "{body}");
+    assert!(body["usage_today"].is_object(), "{body}");
+
+    // Every /api route is behind the token, not just /api/state.
+    let works = send(&h.app, request("GET", "/api/works", None, None)).await;
+    assert_eq!(works.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn sse_accepts_the_token_as_a_query_parameter() {
+    let h = Harness::new(simple_model());
+
+    // The SPA sends the token via ?token=; wrong or missing must fail.
+    let wrong = send(&h.app, request("GET", "/api/events?token=nope", None, None)).await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+    let missing = send(&h.app, request("GET", "/api/events", None, None)).await;
+    assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+
+    let ok = send(&h.app, request("GET", "/api/events?token=test-token", None, None)).await;
+    assert_eq!(ok.status(), StatusCode::OK);
+    let header_ok = send(&h.app, request("GET", "/api/events", Some(TOKEN), None)).await;
+    assert_eq!(header_ok.status(), StatusCode::OK);
+}
+
+// ── Bots (S2) ───────────────────────────────────────────────
+
+#[tokio::test]
+async fn bots_round_trip_through_the_store() {
+    let h = Harness::new(simple_model());
+
+    // Create.
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        "/api/bots",
+        Some(json!({"name": "Engineer", "caterva_id": "home", "model": "nan/large", "provider": "conn-1"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["bot"]["id"].as_str().unwrap().to_string();
+    assert_eq!(body["bot"]["name"], "Engineer");
+    assert_eq!(body["bot"]["caterva_id"], "home");
+
+    // State derives caterva membership and status.
+    let (_, state) = send_json(&h.app, "GET", "/api/state", None).await;
+    let bot = &state["bots"][0];
+    assert_eq!(bot["id"], id.as_str());
+    assert_eq!(bot["caterva_id"], "home");
+    assert_eq!(bot["status"], "idle");
+    assert_eq!(bot["enabled"], true);
+    assert_eq!(bot["model"], "nan/large");
+    assert_eq!(bot["provider"], "conn-1");
+    assert_eq!(state["catervas"][0]["id"], "home");
+
+    // PATCH toggles the bot off; status is derived, never stored.
+    let (status, body) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/bots/{id}"),
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["bot"]["status"], "off");
+    assert_eq!(body["bot"]["enabled"], false);
+
+    // PATCH back on, plus a rename.
+    let (status, body) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/bots/{id}"),
+        Some(json!({"enabled": true, "name": "Engineer2"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["bot"]["name"], "Engineer2");
+    assert_eq!(body["bot"]["status"], "idle");
+
+    // Unknown bot is 404.
+    let (status, _) = send_json(
+        &h.app,
+        "PATCH",
+        "/api/bots/no-such-bot",
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ── Chat + SSE (S3) ────────────────────────────────────────
+
+#[tokio::test]
+async fn chat_streams_sse_in_order_and_persists_rows_and_transcript() {
+    let h = Harness::new(simple_model());
+    let bot_id = create_bot(&h, "Engineer", json!([])).await;
+
+    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
+        let flag = Arc::clone(&stop_flag);
+        Arc::new(move |(kind, _): &(String, Value)| {
+            // Stop on the trailing bot.status that closes the run, so
+            // everything the run emits (usage.updated included) is seen.
+            if kind == "bot.status" && flag.load(std::sync::atomic::Ordering::SeqCst) {
+                return true;
+            }
+            if kind == "work.finished" {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            false
+        })
+    };
+    let reader = spawn_sse_reader(h.app.clone(), stop);
+    wait_for_subscribers(&h.state.hub).await;
+
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{bot_id}/chat"),
+        Some(json!({"content": "hi there"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["bot_id"], bot_id.as_str());
+    let work_id = body["work_id"].as_str().unwrap().to_string();
+    assert_eq!(body["message"]["content"], "hello from the fake model");
+    assert_eq!(body["message"]["role"], "assistant");
+
+    let events = reader.await.unwrap();
+    let kinds: Vec<&str> = events.iter().map(|(k, _)| k.as_str()).collect();
+    // Relative order of the run's events on the wire. `bot.status` is
+    // emitted at the start (running) and the end (idle), so the ordering
+    // assertion reads its last occurrence.
+    let index_of = |name: &str| {
+        kinds
+            .iter()
+            .position(|k| *k == name)
+            .unwrap_or_else(|| panic!("missing {name} in {kinds:?}"))
+    };
+    let last_index_of = |name: &str| {
+        kinds
+            .iter()
+            .rposition(|k| *k == name)
+            .unwrap_or_else(|| panic!("missing {name} in {kinds:?}"))
+    };
+    assert!(index_of("work.started") < index_of("message.delta"));
+    assert!(index_of("message.delta") < index_of("message.done"));
+    assert!(index_of("message.done") < index_of("work.finished"));
+    assert!(index_of("work.finished") < index_of("usage.updated"));
+    assert!(index_of("usage.updated") < last_index_of("bot.status"));
+    // Deltas really streamed: they add up to the final message.
+    let delta_total: String = events
+        .iter()
+        .filter(|(k, _)| k == "message.delta")
+        .map(|(_, v)| v["delta"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(delta_total, "hello from the fake model");
+    let done = &events.iter().find(|(k, _)| k == "message.done").unwrap().1;
+    assert_eq!(done["bot_id"], bot_id.as_str());
+    assert_eq!(done["message"]["content"], "hello from the fake model");
+    assert_eq!(done["message"]["role"], "assistant");
+
+    // Timeline rows persisted: the user turn and the assistant reply.
+    let messages = h.state.store.list_messages(Some(&BotId::new(&bot_id))).unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].role.as_str(), "user");
+    assert_eq!(messages[0].text, "hi there");
+    assert_eq!(messages[1].role.as_str(), "assistant");
+    assert_eq!(messages[1].text, "hello from the fake model");
+
+    // Transcript JSONL under the state dir; the work row finished.
+    let work_id = WorkId::new(&work_id);
+    let transcript = h.state.store.read_transcript(&work_id).unwrap();
+    assert!(!transcript.is_empty(), "transcript was written");
+    let work = h.state.store.get_work(&work_id).unwrap().unwrap();
+    assert_eq!(work.status, WorkStatus::Done);
+
+    // No longer running; the work endpoint reports the finished state.
+    let (_, running) = send_json(&h.app, "GET", "/api/works?status=running", None).await;
+    assert_eq!(running.as_array().unwrap().len(), 0, "{running}");
+    let (status, body) = send_json(&h.app, "GET", &format!("/api/works/{}", work.id), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "done");
+    assert!(body["transcript"].as_array().map(|t| !t.is_empty()).unwrap_or(false), "{body}");
+
+    // A chat run is recorded as one run today.
+    let (_, usage) = send_json(&h.app, "GET", "/api/usage?period=today", None).await;
+    assert_eq!(usage["runs"], 1, "{usage}");
+
+    // Unknown work is 404.
+    let (status, _) = send_json(&h.app, "GET", "/api/works/w-none", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+// ── Questions (S3 + runtime permission gate) ───────────────
+
+fn exec_turn(id: &str) -> MockTurn {
+    MockTurn::content([strands::types::ContentBlock::ToolUse(strands::types::ToolUseBlock::new(
+        "exec",
+        id,
+        json!({"command": ["echo", "hi"]}),
+    ))])
+}
+
+#[tokio::test]
+async fn a_permission_question_pauses_the_loop_until_answered() {
+    let h = Harness::new(seam(MockModel::from_turns([
+        exec_turn("t-1"),
+        MockTurn::text("done"),
+    ])));
+    let bot_id = create_bot(&h, "Runner", json!([{"tool": "exec", "policy": "ask"}])).await;
+
+    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
+        let flag = Arc::clone(&stop_flag);
+        Arc::new(move |(kind, _): &(String, Value)| {
+            // Stop on the trailing bot.status that closes the run, so
+            // everything the run emits (usage.updated included) is seen.
+            if kind == "bot.status" && flag.load(std::sync::atomic::Ordering::SeqCst) {
+                return true;
+            }
+            if kind == "work.finished" {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            false
+        })
+    };
+    let reader = spawn_sse_reader(h.app.clone(), stop);
+    wait_for_subscribers(&h.state.hub).await;
+
+    // The chat runs in the background; it must pause on the question.
+    let chat_app = h.app.clone();
+    let chat_bot_id = bot_id.clone();
+    let chat = tokio::spawn(async move {
+        let (status, body) = send_json(
+            &chat_app,
+            "POST",
+            &format!("/api/bots/{chat_bot_id}/chat"),
+            Some(json!({"content": "run it"})),
+        )
+        .await;
+        (status, body)
+    });
+
+    // Wait until the loop asks; the question row is open meanwhile.
+    let question_id = {
+        let mut found = None;
+        for _ in 0..5000 {
+            if let Some(q) = h.state.store.list_open_questions(None).unwrap().first() {
+                found = Some(q.question.id.as_str().to_string());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        found.unwrap_or_else(|| panic!("the loop never asked"))
+    };
+
+    // The loop is paused: nothing executed yet, the work runs.
+    assert!(h.computer.commands().is_empty(), "no execution before the decision");
+    let (_, running) = send_json(&h.app, "GET", "/api/works?status=running", None).await;
+    assert_eq!(running.as_array().unwrap().len(), 1, "{running}");
+    assert_eq!(running[0]["status"], "running");
+
+    // Answering resumes the loop.
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/questions/{question_id}/answer"),
+        Some(json!({"decision": "allow_once"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["answered"], true);
+
+    let (chat_status, chat_body) = chat.await.unwrap();
+    assert_eq!(chat_status, StatusCode::OK, "{chat_body}");
+    assert_eq!(chat_body["message"]["content"], "done");
+
+    // The approved command ran exactly once.
+    assert_eq!(h.computer.commands().len(), 1);
+
+    // The question is closed, and the wire saw both ends.
+    let open = h.state.store.list_open_questions(None).unwrap();
+    assert!(open.is_empty());
+    let events = reader.await.unwrap();
+    let kinds: Vec<&str> = events.iter().map(|(k, _)| k.as_str()).collect();
+    assert!(kinds.contains(&"question.created"), "{kinds:?}");
+    assert!(kinds.contains(&"question.answered"), "{kinds:?}");
+    let created = &events.iter().find(|(k, _)| k == "question.created").unwrap().1;
+    assert_eq!(created["question"]["id"], question_id.as_str());
+    assert_eq!(created["bot_id"], bot_id.as_str());
+    assert_eq!(created["question"]["kind"], "exec");
+    let finished = &events.iter().find(|(k, _)| k == "work.finished").unwrap().1;
+    assert_eq!(finished["result"]["text"], "done");
+}
+
+// ── Connections (S2) ───────────────────────────────────────
+
+#[tokio::test]
+async fn connections_round_trip_and_never_return_key_material() {
+    let h = Harness::new(simple_model());
+
+    // POST stores the key through the KeySource port, never in the row.
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        "/api/connections",
+        Some(json!({
+            "id": "nan",
+            "kind": "openai_compatible",
+            "base_url": "http://127.0.0.1:9/v1",
+            "label": "Nan",
+            "key": "sk-nan-very-secret",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["id"], "nan");
+    assert_eq!(body["provider"], "openai_compatible");
+    let rendered = body.to_string();
+    assert!(!rendered.contains("sk-nan-very-secret"), "{rendered}");
+    // The key went to the key source, not to the database.
+    // The account defaults to "default" when the payload does not say.
+    assert_eq!(
+        h.keys.stored("openai-compatible", "default").as_deref(),
+        Some("sk-nan-very-secret")
+    );
+
+    // GET never carries key material either.
+    let (status, list) = send_json(&h.app, "GET", "/api/connections", None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let rendered = list.to_string();
+    assert!(!rendered.contains("sk-"), "{rendered}");
+    assert_eq!(list[0]["name"], "Nan");
+    assert_eq!(list[0]["kind"], "llm");
+
+    // Test builds the model and pings it; the response stays clean.
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        "/api/connections/nan/test",
+        Some(json!({"model": "nan/large"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true, "{body}");
+    let rendered = body.to_string();
+    assert!(!rendered.contains("sk-"), "{rendered}");
+    assert_eq!(h.tested.lock().unwrap().as_slice(), ["nan"]);
+
+    // Unknown connection: 404, and the fake tester was not called.
+    let (status, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/connections/no-such/test",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_model_picker_lists_the_models_bots_use_per_connection() {
+    let h = Harness::new(simple_model());
+    let (status, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/connections",
+        Some(json!({"id": "conn-1", "kind": "openai_compatible", "base_url": "http://x/v1", "label": "Nan"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    create_bot(&h, "Engineer", json!([])).await;
+    let (_, list) = send_json(&h.app, "GET", "/api/connections", None).await;
+    assert_eq!(list[0]["models"][0], "nan/large", "{list}");
+}
+
+// ── Usage + audit (S2) ─────────────────────────────────────
+
+#[tokio::test]
+async fn usage_period_is_validated_and_today_aggregates() {
+    let h = Harness::new(simple_model());
+    let bot_id = create_bot(&h, "Engineer", json!([])).await;
+
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{bot_id}/chat"),
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (_, usage) = send_json(&h.app, "GET", "/api/usage?period=today", None).await;
+    assert_eq!(usage["runs"], 1, "{usage}");
+    assert!(usage["tokens_in"].is_number(), "{usage}");
+    assert!(usage["cost"].is_number(), "{usage}");
+    assert_eq!(usage["per_bot"][bot_id.as_str()]["runs"], 1, "{usage}");
+
+    let (status, _) = send_json(&h.app, "GET", "/api/usage?period=century", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn tool_executions_land_in_the_audit_log() {
+    let mut fake = FakeComputer::new();
+    fake.seed_file("notes.md", "# notes");
+    let computer: TestComputer = Arc::new(fake);
+    let h = Harness::with_computer(
+        seam(MockModel::from_turns([
+            MockTurn::content([strands::types::ContentBlock::ToolUse(
+                strands::types::ToolUseBlock::new("fs_read", "t-1", json!({"path": "notes.md"})),
+            )]),
+            MockTurn::text("read it"),
+        ])),
+        computer,
+    );
+    let bot_id = create_bot(&h, "Reader", json!([{"tool": "fs_read", "policy": "auto"}])).await;
+
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{bot_id}/chat"),
+        Some(json!({"content": "read the notes"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (_, audit) = send_json(&h.app, "GET", "/api/audit", None).await;
+    let rows = audit.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{audit}");
+    assert_eq!(rows[0]["bot"], bot_id.as_str());
+    assert!(rows[0]["what"].as_str().unwrap().starts_with("fs_read "));
+    assert_eq!(rows[0]["outcome"], "ok");
+}
+
+// ── Guards ─────────────────────────────────────────────────
+
+#[tokio::test]
+async fn chat_guards_reject_disabled_bots_and_unknown_bots() {
+    let h = Harness::new(simple_model());
+
+    let (status, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/bots/no-such-bot/chat",
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let bot_id = create_bot(&h, "Sleeper", json!([])).await;
+    let (status, _) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/bots/{bot_id}"),
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{bot_id}/chat"),
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // A bot without a brain cannot run either.
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        "/api/bots",
+        Some(json!({"name": "Brainless", "caterva_id": "home"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["bot"]["id"].as_str().unwrap().to_string();
+    let (status, _) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{id}/chat"),
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+}
+
+// ── Computer spec (the security boundary, design §4) ────────
+
+#[tokio::test]
+async fn patching_only_the_workdir_rejects_and_keeps_the_existing_computer() {
+    let h = Harness::new(simple_model());
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        "/api/bots",
+        Some(json!({
+            "name": "Builder",
+            "caterva_id": "home",
+            "provider": "conn-1",
+            "model": "nan/large",
+            "computer": "local",
+            "workdir": "/tmp/first",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["bot"]["id"].as_str().unwrap().to_string();
+
+    // A workdir without "computer" must not silently wipe or
+    // re-interpret the existing spec: it is rejected, the bot keeps its
+    // local computer on the original workdir.
+    let (status, body) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/bots/{id}"),
+        Some(json!({"workdir": "/tmp/second"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    let (_, state) = send_json(&h.app, "GET", "/api/state", None).await;
+    let bot = state["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(bot["computer"], "local", "{bot}");
+    assert_eq!(bot["workdir"], "/tmp/first", "{bot}");
+}
+
+// ── Startup sweep (a restart must not wedge bots on stale works) ──
+
+#[tokio::test]
+async fn the_startup_sweep_fails_works_left_running_by_a_previous_daemon() {
+    let h = Harness::new(simple_model());
+    let bot_id = create_bot(&h, "Engineer", json!([])).await;
+    let now = (h.state.clock)();
+    let stale = Work {
+        id: WorkId::new("w-stale-1"),
+        bot: BotId::new(&bot_id),
+        status: WorkStatus::Running,
+    };
+    h.state.store.start_work(&stale, now).unwrap();
+    assert_eq!(h.state.store.running_works().unwrap().len(), 1);
+
+    let swept = chepi_daemon::sweep::sweep_stale_running_works(&h.state).unwrap();
+    assert_eq!(swept, 1);
+    assert!(h.state.store.running_works().unwrap().is_empty());
+    let record = h.state.store.get_work(&stale.id).unwrap().unwrap();
+    assert_eq!(record.status, WorkStatus::Failed);
+    let audit = h.state.store.list_audit(None).unwrap();
+    assert!(
+        audit
+            .iter()
+            .any(|row| row.what.contains("startup sweep") && row.bot == stale.bot),
+        "{audit:?}"
+    );
+
+    // A second run on an already-clean store is a no-op.
+    let swept = chepi_daemon::sweep::sweep_stale_running_works(&h.state).unwrap();
+    assert_eq!(swept, 0);
+}
+
+// ── Step-5 surface ─────────────────────────────────────────
+
+#[tokio::test]
+async fn routines_patch_is_consistently_501() {
+    let h = Harness::new(simple_model());
+    let (status, body) = send_json(
+        &h.app,
+        "PATCH",
+        "/api/routines/r-1",
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+}
+
+// ── Config ─────────────────────────────────────────────────
+
+#[test]
+fn config_requires_a_token_and_honors_env_overrides() {
+    let scratch = Scratch::new();
+    let state_dir = scratch.0.to_str().unwrap().to_string();
+    // Edition 2024: env mutation is unsafe, and this test is the crate's
+    // only env user, so no parallel test races it.
+    unsafe {
+        std::env::set_var("CHEPI_STATE_DIR", &state_dir);
+        std::env::set_var("CHEPI_DB", format!("{state_dir}/chepi.db"));
+        std::env::set_var("CHEPI_UI_DIST", "/tmp/chepi-ui-dist");
+        std::env::set_var("CHEPI_ADDR", "127.0.0.1:9999");
+        std::env::remove_var("CHEPI_TOKEN");
+
+        let error = DaemonConfig::from_env().unwrap_err();
+        assert!(error.contains("CHEPI_TOKEN"), "{error}");
+
+        std::env::set_var("CHEPI_TOKEN", "a-long-dev-token");
+        let config = DaemonConfig::from_env().unwrap();
+        assert_eq!(config.token, "a-long-dev-token");
+        assert_eq!(
+            config.db_path.to_str(),
+            Some(format!("{state_dir}/chepi.db").as_str())
+        );
+        assert_eq!(config.ui_dist.to_str(), Some("/tmp/chepi-ui-dist"));
+        assert_eq!(config.addr, "127.0.0.1:9999");
+
+        // An empty token is as good as none.
+        std::env::set_var("CHEPI_TOKEN", "");
+        assert!(DaemonConfig::from_env().is_err());
+
+        std::env::remove_var("CHEPI_STATE_DIR");
+        std::env::remove_var("CHEPI_DB");
+        std::env::remove_var("CHEPI_UI_DIST");
+        std::env::remove_var("CHEPI_ADDR");
+        std::env::remove_var("CHEPI_TOKEN");
+    }
+}
+
+// ── End to end (S6): API → core → runtime → computer → SSE ─
+
+/// The full step-4 loop with every dependency faked: a tool-carrying bot
+/// whose scripted model first calls `exec` (auto policy, so the tool runs
+/// through the Computer port without a question), then answers. The run
+/// is driven entirely through the API; every observable lands on the
+/// wire, in the store, in the transcript and in the audit log.
+#[tokio::test]
+async fn a_tool_run_flows_end_to_end_from_api_to_sse_transcript_and_works() {
+    // The scripted brain: one tool call, then the final reply.
+    let model = MockModel::from_turns([
+        MockTurn::content([ContentBlock::ToolUse(ToolUseBlock::new(
+            "exec",
+            "t-1",
+            serde_json::json!({"command": ["echo", "hello-cheypi"]}),
+        ))]),
+        MockTurn::text("all done"),
+    ]);
+    let h = Harness::new(seam(model));
+    let bot_id = create_bot(
+        &h,
+        "Engineer",
+        json!([{"tool": "exec", "policy": "auto"}]),
+    )
+    .await;
+
+    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
+        let flag = Arc::clone(&stop_flag);
+        Arc::new(move |(kind, _): &(String, Value)| {
+            if kind == "bot.status" && flag.load(std::sync::atomic::Ordering::SeqCst) {
+                return true;
+            }
+            if kind == "usage.updated" {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            false
+        })
+    };
+    let reader = spawn_sse_reader(h.app.clone(), stop);
+    wait_for_subscribers(&h.state.hub).await;
+
+    // Drive the run through the API.
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{bot_id}/chat"),
+        Some(json!({"content": "run the echo"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["message"]["content"], "all done");
+    let work_id = body["work_id"].as_str().unwrap().to_string();
+
+    // The wire: the tool ran between the work's start and its reply.
+    let events = reader.await.unwrap();
+    let kinds: Vec<&str> = events.iter().map(|(k, _)| k.as_str()).collect();
+    let index_of = |name: &str| {
+        kinds
+            .iter()
+            .position(|k| *k == name)
+            .unwrap_or_else(|| panic!("missing {name} in {kinds:?}"))
+    };
+    let last_index_of = |name: &str| {
+        kinds
+            .iter()
+            .rposition(|k| *k == name)
+            .unwrap_or_else(|| panic!("missing {name} in {kinds:?}"))
+    };
+    assert!(index_of("work.started") < index_of("tool.started"));
+    assert!(index_of("tool.started") < index_of("tool.finished"));
+    assert!(index_of("tool.finished") < index_of("message.delta"));
+    assert!(index_of("message.delta") < index_of("message.done"));
+    assert!(index_of("message.done") < index_of("work.finished"));
+    assert!(index_of("work.finished") < index_of("usage.updated"));
+    assert!(index_of("usage.updated") < last_index_of("bot.status"));
+    // Both tool events name the tool and the run finished it clean.
+    for name in ["tool.started", "tool.finished"] {
+        let payload = &events.iter().find(|(k, _)| k == name).unwrap().1;
+        assert!(
+            serde_json::to_string(payload).unwrap().contains("exec"),
+            "{name} payload does not name the tool: {payload}"
+        );
+    }
+    let finished = &events.iter().find(|(k, _)| k == "tool.finished").unwrap().1;
+    assert_eq!(finished["tool"]["status"], "ok", "{finished}");
+
+    // The tool executed through the Computer port.
+    let execs = h.computer.commands();
+    assert_eq!(execs, &[vec!["echo".to_string(), "hello-cheypi".to_string()]]);
+
+    // The work endpoints: nothing running, the run recorded with its
+    // transcript, both through the API.
+    let (status, running) = send_json(&h.app, "GET", "/api/works?status=running", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(running.as_array().unwrap().len(), 0, "{running}");
+    let (status, work) = send_json(&h.app, "GET", &format!("/api/works/{work_id}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{work}");
+    assert_eq!(work["status"], "done");
+    let transcript = work["transcript"].as_array().unwrap();
+    assert!(transcript.len() >= 3, "transcript: {transcript:?}");
+    let transcript_str = serde_json::to_string(transcript).unwrap();
+    assert!(transcript_str.contains("exec"), "transcript: {transcript_str}");
+    assert!(transcript_str.contains("all done"), "transcript: {transcript_str}");
+
+    // The audit log carries the tool execution for this run.
+    let (status, audit) = send_json(&h.app, "GET", "/api/audit", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        serde_json::to_string(&audit).unwrap().contains("exec"),
+        "audit: {audit}"
+    );
+
+    // And the bot is back to idle in the state the shell reads.
+    let (status, state) = send_json(&h.app, "GET", "/api/state", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let bot = state["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["id"] == bot_id.as_str())
+        .unwrap();
+    assert_eq!(bot["status"], "idle");
+}

@@ -1,0 +1,96 @@
+//! The store: configuration, open (→ WAL → migrate → ready), and the
+//! shared connection.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+
+use rusqlite::Connection;
+
+use crate::error::StoreError;
+use crate::migrate;
+use crate::transcript::Transcripts;
+
+/// Where the store lives: the SQLite file plus the state dir the work
+/// transcripts are written under (design §7: all state in SQLite under
+/// `~/.local/state/chepi/`, JSONL one file per work).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreConfig {
+    pub db_path: PathBuf,
+    pub state_dir: PathBuf,
+}
+
+impl Default for StoreConfig {
+    fn default() -> Self {
+        let state = home_dir().join(".local").join("state").join("chepi");
+        Self {
+            db_path: state.join("chepi.db"),
+            state_dir: state,
+        }
+    }
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The open store. Cheap to clone behind a mutex: one SQLite connection
+/// guarded for the daemon's threads.
+pub struct Store {
+    config: StoreConfig,
+    conn: Mutex<Connection>,
+    transcripts: Transcripts,
+}
+
+impl Store {
+    /// Opens (creating if needed) the database, turns on WAL, and runs the
+    /// versioned migrations. Idempotent: opening an already-migrated
+    /// database is a no-op.
+    pub fn open(config: StoreConfig) -> Result<Self, StoreError> {
+        if let Some(parent) = config.db_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::create_dir_all(&config.state_dir)?;
+        let conn = Connection::open(&config.db_path)?;
+        conn.pragma_update(None, "journal_mode", &"WAL")?;
+        conn.pragma_update(None, "synchronous", &"NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", &"ON")?;
+        migrate::run(&conn)?;
+        let transcripts = Transcripts::new(config.state_dir.clone());
+        Ok(Self {
+            config,
+            conn: Mutex::new(conn),
+            transcripts,
+        })
+    }
+
+    pub fn config(&self) -> &StoreConfig {
+        &self.config
+    }
+
+    /// The JSONL transcript writer for this store's state dir.
+    pub fn transcripts(&self) -> &Transcripts {
+        &self.transcripts
+    }
+
+    /// The applied schema version.
+    pub fn schema_version(&self) -> Result<u64, StoreError> {
+        self.with_conn(|conn| migrate::current_version(conn))
+    }
+
+    /// Runs `f` with the connection; a poisoned mutex (a panic in another
+    /// thread while a query ran) still yields the connection rather than
+    /// wedging the daemon.
+    pub(crate) fn with_conn<T>(
+        &self,
+        f: impl FnOnce(&Connection) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let guard: MutexGuard<'_, Connection> = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        f(&guard)
+    }
+}

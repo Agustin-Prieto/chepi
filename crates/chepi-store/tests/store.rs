@@ -1,0 +1,787 @@
+//! chepi-store integration tests (design §7): migrations, repositories over
+//! chepi-core domain types, JSONL work transcripts. All offline; every test
+//! works in a fresh temp directory and cleans it up on teardown.
+
+use std::fs;
+use std::path::PathBuf;
+
+use chepi_core::domain::{
+    AuditOutcome, Bot, BotStatus, Brain, BrainParams, Caterva, ComputerSpec, ConnectionKind,
+    Decision, PermissionPolicy, ProviderConnection, RuntimeKind, ToolBinding, Usage, Work,
+    WorkStatus,
+};
+use chepi_core::ids::{
+    BotId, CatervaId, ChatSessionId, ConnectionId, QuestionId, RoutineId, WorkId,
+};
+use chepi_core::routine::Routine;
+use chepi_store::repos::{
+    AuditRecord, MessageOrigin, MessageRecord, MessageRole, QuestionRecord, RunRecord, UsageEntry,
+    WorkRecord,
+};
+use chepi_store::{Store, StoreConfig};
+use serde_json::json;
+
+/// A fresh scratch directory under the system temp dir; the test removes it
+/// on teardown.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.subsec_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir()
+            .join(format!("chepi-store-test-{unique}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Opens a store whose database and state dir live in the scratch dir.
+fn open(scratch: &Scratch) -> Store {
+    Store::open(StoreConfig {
+        db_path: scratch.0.join("chepi.db"),
+        state_dir: scratch.0.join("state"),
+    })
+    .unwrap()
+}
+
+fn engineer_bot(id: &str) -> Bot {
+    Bot {
+        id: BotId::new(id),
+        name: "Engineer".to_string(),
+        color: "#7c5cff".to_string(),
+        instructions: "You ship code.".to_string(),
+        enabled: true,
+        brain: None,
+        runtime: RuntimeKind::Chepi,
+        computer: None,
+        tools: Vec::new(),
+    }
+}
+
+fn nan_connection() -> ProviderConnection {
+    ProviderConnection {
+        id: ConnectionId::new("nan"),
+        kind: ConnectionKind::OpenAiCompatible {
+            base_url: "https://nan.example/v1".to_string(),
+        },
+        label: "Nan".to_string(),
+        account: "default".to_string(),
+    }
+}
+
+/// Column names of a table, read from a second raw connection on the same
+/// database file (schema checks must not depend on the store's own API).
+fn column_names(db: &PathBuf, table: &str) -> Vec<String> {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .unwrap();
+    stmt.query_map([], |row| row.get::<_, String>(1))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+// --- Migrations ------------------------------------------------------------
+
+#[test]
+fn migrations_are_idempotent_and_open_twice_is_a_no_op() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    assert_eq!(store.schema_version().unwrap(), 1);
+    store.put_bot(&engineer_bot("b1"), 1).unwrap();
+    drop(store);
+
+    // Reopening the same database re-runs the migrations harmlessly and
+    // keeps the data.
+    let store = open(&scratch);
+    assert_eq!(store.schema_version().unwrap(), 1);
+    assert!(store.get_bot(&BotId::new("b1")).unwrap().is_some());
+
+    // Exactly one migration was applied, exactly once.
+    let conn = rusqlite::Connection::open(scratch.0.join("chepi.db")).unwrap();
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 1);
+    let version: i64 = conn
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+}
+
+#[test]
+fn the_database_runs_in_wal_mode() {
+    let scratch = Scratch::new();
+    let _store = open(&scratch);
+    let conn = rusqlite::Connection::open(scratch.0.join("chepi.db")).unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+}
+
+#[test]
+fn all_eleven_tables_of_design_7_exist() {
+    let scratch = Scratch::new();
+    let _store = open(&scratch);
+    let conn = rusqlite::Connection::open(scratch.0.join("chepi.db")).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap();
+    let tables: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    for expected in [
+        "bots", "catervas", "connections", "chats", "messages", "works", "runs", "routines",
+        "questions", "usage", "audit_log",
+    ] {
+        assert!(
+            tables.iter().any(|table| table == expected),
+            "missing table \"{expected}\", have {tables:?}"
+        );
+    }
+}
+
+// --- Repositories ----------------------------------------------------------
+
+#[test]
+fn a_bot_with_brain_and_params_round_trips() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    let bot = Bot {
+        id: BotId::new("b1"),
+        name: "Engineer".to_string(),
+        color: "#7c5cff".to_string(),
+        instructions: "You ship code.".to_string(),
+        enabled: true,
+        brain: Some(Brain {
+            connection: ConnectionId::new("nan"),
+            model: "z-ai/glm-4.6".to_string(),
+            params: BrainParams {
+                temperature: Some(0.7),
+                max_tokens: Some(4096),
+            },
+        }),
+        runtime: RuntimeKind::Delegated(ConnectionId::new("gentle")),
+        computer: Some(ComputerSpec::Local {
+            path: "/home/me/project".into(),
+        }),
+        tools: vec![
+            ToolBinding {
+                tool: "exec".to_string(),
+                policy: PermissionPolicy::Ask,
+            },
+            ToolBinding {
+                tool: "fs".to_string(),
+                policy: PermissionPolicy::Auto,
+            },
+        ],
+    };
+    store.put_bot(&bot, 10).unwrap();
+    assert_eq!(store.get_bot(&BotId::new("b1")).unwrap().unwrap(), bot);
+    assert_eq!(store.list_bots().unwrap(), vec![bot.clone()]);
+
+    // A plain bot: no brain, default params, chepi runtime, no computer.
+    let plain = engineer_bot("b2");
+    store.put_bot(&plain, 11).unwrap();
+    assert_eq!(store.get_bot(&BotId::new("b2")).unwrap().unwrap(), plain);
+
+    // Re-putting the same id replaces the row.
+    let mut updated = bot.clone();
+    updated.enabled = false;
+    store.put_bot(&updated, 12).unwrap();
+    assert_eq!(store.get_bot(&BotId::new("b1")).unwrap().unwrap(), updated);
+}
+
+#[test]
+fn connections_never_carry_key_material() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    let db = scratch.0.join("chepi.db");
+    store.put_connection(&nan_connection(), 1).unwrap();
+
+    // The columns are metadata only: no key/token/secret column exists.
+    let names = column_names(&db, "connections");
+    assert_eq!(
+        names,
+        vec![
+            "id".to_string(),
+            "kind".to_string(),
+            "base_url".to_string(),
+            "unmapped".to_string(),
+            "label".to_string(),
+            "account".to_string(),
+            "created_at".to_string(),
+        ]
+    );
+
+    // And no stored value ever contains a secret-shaped string: the
+    // credential lives in the keychain (or a 0600 file), never here (§8).
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let mut stmt = conn.prepare("SELECT * FROM connections").unwrap();
+    let mut rows = stmt.query([]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        for column in 0..names.len() {
+            let value: rusqlite::types::Value = row.get(column).unwrap();
+            let text = format!("{value:?}");
+            assert!(
+                !text.contains("sk-"),
+                "column {} carries secret-shaped material: {text}",
+                names[column]
+            );
+        }
+    }
+
+    // The connection round-trips with its metadata intact.
+    let back = store
+        .get_connection(&ConnectionId::new("nan"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(back, nan_connection());
+
+    // The other connection kinds round-trip too.
+    for kind in [
+        ConnectionKind::OpenRouter,
+        ConnectionKind::Anthropic,
+        ConnectionKind::Unmapped("google".to_string()),
+    ] {
+        let stored = ProviderConnection {
+            id: ConnectionId::new(format!("{kind:?}")),
+            kind,
+            label: "x".to_string(),
+            account: "default".to_string(),
+        };
+        store.put_connection(&stored, 2).unwrap();
+        assert_eq!(
+            store
+                .get_connection(&stored.id)
+                .unwrap()
+                .unwrap(),
+            stored
+        );
+    }
+}
+
+#[test]
+fn a_caterva_round_trips() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    store.put_bot(&engineer_bot("b1"), 1).unwrap();
+    let caterva = Caterva {
+        id: CatervaId::new("ops"),
+        name: "Ops".to_string(),
+        bot_ids: vec![BotId::new("b1"), BotId::new("b2")],
+    };
+    store.put_caterva(&caterva, 2).unwrap();
+    assert_eq!(store.get_caterva(&CatervaId::new("ops")).unwrap().unwrap(), caterva);
+    assert_eq!(store.list_catervas().unwrap(), vec![caterva]);
+}
+
+#[test]
+fn a_chat_session_round_trips() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    let bot = engineer_bot("b1");
+    store.put_bot(&bot, 1).unwrap();
+    let chat = chepi_core::domain::ChatSession {
+        id: ChatSessionId::new("c1"),
+        bot: bot.id.clone(),
+        turns: 3,
+    };
+    store.put_chat(&chat, 2).unwrap();
+    assert_eq!(store.get_chat(&ChatSessionId::new("c1")).unwrap().unwrap(), chat);
+    assert_eq!(store.list_chats(&bot.id).unwrap(), vec![chat]);
+}
+
+#[test]
+fn a_routine_round_trips() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    store.put_bot(&engineer_bot("b1"), 1).unwrap();
+    let routine = Routine {
+        id: RoutineId::new("r1"),
+        bot: BotId::new("b1"),
+        label: "morning digest".to_string(),
+        enabled: true,
+        every_secs: 3600,
+        last_run: Some(50),
+    };
+    store.put_routine(&routine).unwrap();
+    assert_eq!(store.get_routine(&RoutineId::new("r1")).unwrap().unwrap(), routine);
+
+    // Toggling off and re-putting persists the new state.
+    let mut off = routine.clone();
+    off.set_enabled(false);
+    store.put_routine(&off).unwrap();
+    assert_eq!(store.get_routine(&RoutineId::new("r1")).unwrap().unwrap(), off);
+    assert_eq!(store.list_routines(&BotId::new("b1")).unwrap(), vec![off]);
+}
+
+#[test]
+fn a_work_round_trips_through_its_statuses() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    let bot = engineer_bot("b1");
+    store.put_bot(&bot, 1).unwrap();
+    let work = Work {
+        id: WorkId::new("w1"),
+        bot: bot.id.clone(),
+        status: WorkStatus::Running,
+    };
+    store.start_work(&work, 2).unwrap();
+    assert_eq!(store.get_work(&work.id).unwrap().unwrap(), work);
+    assert_eq!(
+        store.list_works_by_status(WorkStatus::Running).unwrap(),
+        vec![work.clone()]
+    );
+    assert_eq!(store.running_works().unwrap(), vec![work.clone()]);
+
+    store.set_work_status(&work.id, WorkStatus::Done, 3).unwrap();
+    assert_eq!(
+        store.get_work(&work.id).unwrap().unwrap().status,
+        WorkStatus::Done
+    );
+    assert!(store.running_works().unwrap().is_empty());
+    assert_eq!(
+        store.list_works_by_status(WorkStatus::Done).unwrap().len(),
+        1
+    );
+
+    // The DB keeps the transcript pointer and index fields (§7).
+    let record = store.get_work_record(&work.id).unwrap().unwrap();
+    let expected: WorkRecord = WorkRecord {
+        work: Work {
+            id: WorkId::new("w1"),
+            bot: bot.id.clone(),
+            status: WorkStatus::Done,
+        },
+        transcript: Some("works/w1.jsonl".to_string()),
+        transcript_lines: 0,
+    };
+    assert_eq!(record, expected);
+}
+
+/// `running` is derived from running works (core), never a stored column.
+#[test]
+fn bots_never_store_running() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    let db = scratch.0.join("chepi.db");
+    assert!(
+        !column_names(&db, "bots").iter().any(|name| name == "running"),
+        "bots must not store a running column"
+    );
+
+    // Derived instead: an enabled bot with a work in progress reads Running,
+    // and Idle again once the work finishes.
+    let bot = engineer_bot("b1");
+    store.put_bot(&bot, 1).unwrap();
+    let work = Work {
+        id: WorkId::new("w1"),
+        bot: bot.id.clone(),
+        status: WorkStatus::Running,
+    };
+    store.start_work(&work, 2).unwrap();
+    let works = store.running_works().unwrap();
+    assert_eq!(bot.status(&works), BotStatus::Running);
+
+    store.set_work_status(&work.id, WorkStatus::Done, 3).unwrap();
+    let works = store.running_works().unwrap();
+    assert_eq!(bot.status(&works), BotStatus::Idle);
+}
+
+#[test]
+fn messages_record_origin_work_pointer_and_usage() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    let bot = engineer_bot("b1");
+    store.put_bot(&bot, 1).unwrap();
+    store
+        .put_chat(
+            &chepi_core::domain::ChatSession {
+                id: ChatSessionId::new("c1"),
+                bot: bot.id.clone(),
+                turns: 1,
+            },
+            2,
+        )
+        .unwrap();
+    let work = Work {
+        id: WorkId::new("w1"),
+        bot: bot.id.clone(),
+        status: WorkStatus::Done,
+    };
+    store.start_work(&work, 3).unwrap();
+    store.set_work_status(&work.id, WorkStatus::Done, 4).unwrap();
+
+    let human = MessageRecord {
+        id: None,
+        bot: bot.id.clone(),
+        chat: Some(ChatSessionId::new("c1")),
+        origin: MessageOrigin::Chat,
+        work: None,
+        role: MessageRole::User,
+        text: "ship it".to_string(),
+        usage: Usage::default(),
+        at_secs: 5,
+    };
+    let id = store.append_message(&human).unwrap();
+    let result = MessageRecord {
+        id: None,
+        bot: bot.id.clone(),
+        chat: None,
+        origin: MessageOrigin::Work,
+        work: Some(WorkId::new("w1")),
+        role: MessageRole::Assistant,
+        text: "shipped".to_string(),
+        usage: Usage {
+            input_tokens: 120,
+            output_tokens: 30,
+            cost_micros: 900,
+        },
+        at_secs: 6,
+    };
+    store.append_message(&result).unwrap();
+
+    let rows = store.list_messages(None).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, Some(id));
+    assert_eq!(rows[0].origin, MessageOrigin::Chat);
+    assert_eq!(rows[0].role, MessageRole::User);
+    assert_eq!(rows[0].usage, Usage::default());
+    assert_eq!(rows[1].origin, MessageOrigin::Work);
+    assert_eq!(rows[1].work, Some(WorkId::new("w1")));
+    assert_eq!(rows[1].usage, result.usage);
+    // Filtering by bot.
+    assert!(
+        store
+            .list_messages(Some(&BotId::new("nobody")))
+            .unwrap()
+            .is_empty()
+    );
+}
+
+// --- Transcripts -----------------------------------------------------------
+
+#[test]
+fn transcripts_are_jsonl_one_file_per_work_under_the_state_dir() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    let bot = engineer_bot("b1");
+    store.put_bot(&bot, 1).unwrap();
+    let work = Work {
+        id: WorkId::new("w1"),
+        bot: bot.id.clone(),
+        status: WorkStatus::Running,
+    };
+    store.start_work(&work, 2).unwrap();
+
+    store
+        .append_transcript(&work.id, &json!({"event": "started", "at": 1}), 3)
+        .unwrap();
+    store
+        .append_transcript(&work.id, &json!({"event": "text", "text": "hello"}), 4)
+        .unwrap();
+    store
+        .append_transcript(&work.id, &json!({"event": "usage", "input": 100}), 5)
+        .unwrap();
+
+    // One JSONL file per work under the state dir: three lines, each a
+    // standalone JSON value, in append order.
+    let path = scratch.0.join("state").join("works").join("w1.jsonl");
+    let contents = fs::read_to_string(path).unwrap();
+    let lines: Vec<serde_json::Value> = contents
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        lines,
+        vec![
+            json!({"event": "started", "at": 1}),
+            json!({"event": "text", "text": "hello"}),
+            json!({"event": "usage", "input": 100}),
+        ]
+    );
+
+    // The DB tracks the line count as an index field.
+    assert_eq!(store.get_work_record(&work.id).unwrap().unwrap().transcript_lines, 3);
+
+    // A second work gets its own file; the first stays untouched.
+    let other = Work {
+        id: WorkId::new("w2"),
+        bot: bot.id.clone(),
+        status: WorkStatus::Running,
+    };
+    store.start_work(&other, 6).unwrap();
+    store
+        .append_transcript(&other.id, &json!({"event": "started"}), 7)
+        .unwrap();
+    let other_lines = fs::read_to_string(scratch.0.join("state").join("works").join("w2.jsonl"))
+        .unwrap()
+        .lines()
+        .count();
+    assert_eq!(other_lines, 1);
+    assert_eq!(store.get_work_record(&work.id).unwrap().unwrap().transcript_lines, 3);
+}
+
+#[test]
+fn a_transcript_id_never_leaves_the_works_dir() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    for bad in ["../escape", "a/b", "..", ".", ""] {
+        let error = store
+            .append_transcript(&WorkId::new(bad), &json!({}), 1)
+            .unwrap_err();
+        assert!(
+            error.message.contains("invalid work id"),
+            "\"{bad}\": {}",
+            error.message
+        );
+    }
+}
+
+// --- Questions -------------------------------------------------------------
+
+#[test]
+fn a_question_goes_from_open_to_answered() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    let bot = engineer_bot("b1");
+    store.put_bot(&bot, 1).unwrap();
+    let work = Work {
+        id: WorkId::new("w1"),
+        bot: bot.id.clone(),
+        status: WorkStatus::Running,
+    };
+    store.start_work(&work, 2).unwrap();
+    let question = chepi_core::domain::Question {
+        id: QuestionId::new("q1"),
+        bot: bot.id.clone(),
+        work: Some(WorkId::new("w1")),
+        tool: "exec".to_string(),
+        prompt: "Approve \"exec\"?".to_string(),
+        decision: None,
+    };
+    store.insert_question(&question, 3).unwrap();
+
+    // Open: no decision yet, listed as open.
+    let open = store
+        .get_question(&QuestionId::new("q1"))
+        .unwrap()
+        .unwrap();
+    let expected: QuestionRecord = QuestionRecord {
+        question: question.clone(),
+        created_at_secs: 3,
+        answered_at_secs: None,
+    };
+    assert_eq!(open, expected);
+    assert_eq!(store.list_open_questions(None).unwrap().len(), 1);
+
+    // Answered: decision recorded, no longer open.
+    store
+        .answer_question(&QuestionId::new("q1"), Decision::AllowAlways, 10)
+        .unwrap();
+    let answered = store
+        .get_question(&QuestionId::new("q1"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(answered.question.decision, Some(Decision::AllowAlways));
+    assert_eq!(answered.answered_at_secs, Some(10));
+    assert!(store.list_open_questions(None).unwrap().is_empty());
+}
+
+// --- Usage, runs, audit ----------------------------------------------------
+
+#[test]
+fn usage_inserts_and_totals_query() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    store.put_bot(&engineer_bot("b1"), 1).unwrap();
+    store.put_bot(&engineer_bot("b2"), 1).unwrap();
+    let work = Work {
+        id: WorkId::new("w1"),
+        bot: BotId::new("b1"),
+        status: WorkStatus::Done,
+    };
+    store.start_work(&work, 2).unwrap();
+    store.set_work_status(&work.id, WorkStatus::Done, 3).unwrap();
+
+    let insert = |bot: &str, work: Option<WorkId>, usage: Usage, at: u64| {
+        store
+            .insert_usage(&UsageEntry {
+                id: None,
+                bot: BotId::new(bot),
+                work,
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                cost_micros: usage.cost_micros,
+                at_secs: at,
+            })
+            .unwrap()
+    };
+    insert(
+        "b1",
+        Some(WorkId::new("w1")),
+        Usage {
+            input_tokens: 100,
+            output_tokens: 50,
+            cost_micros: 2_000,
+        },
+        100,
+    );
+    insert(
+        "b1",
+        None,
+        Usage {
+            input_tokens: 10,
+            output_tokens: 5,
+            cost_micros: 100,
+        },
+        200,
+    );
+    insert(
+        "b2",
+        None,
+        Usage {
+            input_tokens: 1_000,
+            output_tokens: 500,
+            cost_micros: 20_000,
+        },
+        300,
+    );
+
+    let all = store.usage_totals(None, None, None).unwrap();
+    assert_eq!(
+        all,
+        Usage {
+            input_tokens: 1_110,
+            output_tokens: 555,
+            cost_micros: 22_100,
+        }
+    );
+    let b1 = store.usage_totals(Some(&BotId::new("b1")), None, None).unwrap();
+    assert_eq!(
+        b1,
+        Usage {
+            input_tokens: 110,
+            output_tokens: 55,
+            cost_micros: 2_100,
+        }
+    );
+    let window = store.usage_totals(None, Some(150), Some(250)).unwrap();
+    assert_eq!(
+        window,
+        Usage {
+            input_tokens: 10,
+            output_tokens: 5,
+            cost_micros: 100,
+        }
+    );
+
+    let rows = store.list_usage(Some(&BotId::new("b1")), None, None).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].work, Some(WorkId::new("w1")));
+    assert_eq!(rows[0].at_secs, 100);
+}
+
+#[test]
+fn runs_record_the_usage_of_each_run() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    let bot = engineer_bot("b1");
+    store.put_bot(&bot, 1).unwrap();
+    let work = Work {
+        id: WorkId::new("w1"),
+        bot: bot.id.clone(),
+        status: WorkStatus::Done,
+    };
+    store.start_work(&work, 2).unwrap();
+    store.set_work_status(&work.id, WorkStatus::Done, 3).unwrap();
+
+    store
+        .insert_run(&RunRecord {
+            id: None,
+            bot: bot.id.clone(),
+            work: Some(WorkId::new("w1")),
+            usage: Usage {
+                input_tokens: 100,
+                output_tokens: 50,
+                cost_micros: 2_000,
+            },
+            started_at_secs: 10,
+            finished_at_secs: Some(20),
+        })
+        .unwrap();
+    store
+        .insert_run(&RunRecord {
+            id: None,
+            bot: bot.id.clone(),
+            work: None,
+            usage: Usage::default(),
+            started_at_secs: 30,
+            finished_at_secs: None,
+        })
+        .unwrap();
+
+    let rows = store.list_runs(Some(&bot.id)).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, Some(1));
+    assert_eq!(rows[0].work, Some(WorkId::new("w1")));
+    assert_eq!(rows[0].finished_at_secs, Some(20));
+    assert_eq!(rows[1].finished_at_secs, None);
+    assert_eq!(rows[1].usage, Usage::default());
+}
+
+#[test]
+fn audit_inserts_and_reads_back() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    let bot = engineer_bot("b1");
+    store.put_bot(&bot, 1).unwrap();
+    store
+        .insert_audit(&AuditRecord {
+            id: None,
+            at_secs: 5,
+            bot: bot.id.clone(),
+            what: "exec echo hi".to_string(),
+            computer: Some("local".to_string()),
+            outcome: AuditOutcome::Ok,
+        })
+        .unwrap();
+    store
+        .insert_audit(&AuditRecord {
+            id: None,
+            at_secs: 6,
+            bot: bot.id.clone(),
+            what: "fs write /tmp/x".to_string(),
+            computer: None,
+            outcome: AuditOutcome::Error,
+        })
+        .unwrap();
+
+    let rows = store.list_audit(None).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].outcome, AuditOutcome::Ok);
+    assert_eq!(rows[0].computer, Some("local".to_string()));
+    assert_eq!(rows[1].outcome, AuditOutcome::Error);
+    assert_eq!(rows[1].computer, None);
+
+    // Stored exactly as the audit log needs it: "ok" / "error".
+    let conn = rusqlite::Connection::open(scratch.0.join("chepi.db")).unwrap();
+    let outcome: String = conn
+        .query_row("SELECT outcome FROM audit_log WHERE id = 1", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(outcome, "ok");
+}
