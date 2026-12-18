@@ -45,16 +45,16 @@ and the read-only work transcript view.
 
 ## Tasks
 
-- [ ] T1 — S1,S2,S6 — daemon+runtime+store: usage from the model calls
+- [x] T1 — S1,S2,S6 — daemon+runtime+store: usage from the model calls
   into the ledger (runtime event, daemon accumulation, transcript usage
   rows, runs/usage/messages with real tokens), `GET /api/runs`, work
   `started_at` + usage in the work JSON; tests with `MockTurn::with_usage`
-  — worker — commit
-- [ ] T2 — S3,S4,S5 — SPA: Activity screen, work transcript screen
+  — worker mxsf77yn — acc3971
+- [x] T2 — S3,S4,S5 — SPA: Activity screen, work transcript screen
   (per-call usage), Connections screen, wire the dead rail/card links —
-  worker — commit
-- [ ] T3 — S7 — live: rebuild + restart the daemon, chat against Nan, see
-  tokens in the footer/Activity/transcript — inline
+  worker mxsf77yx — daee208
+- [x] T3 — S7 — live: rebuild + restart the daemon, chat against Nan, see
+  tokens in the footer/Activity/transcript — inline (L4)
 - [ ] T4 — review + PR
 
 ## Log
@@ -71,3 +71,12 @@ and the read-only work transcript view.
   the SPA has no Activity/transcript/Connections screens yet (rails
   footer links are dead).
 - L3 (branch): `feat/usage-activity-transcript` off `main` (cb64442).
+- L4 (evidence, T3 live): release daemon rebuilt with step 6 and
+  restarted; chat against Nan (glm5.3-flash) through POST
+  /api/bots/engineer/chat → /api/usage?period=today shows tokens_in 39,
+  tokens_out 437, runs 2 (this chat + the earlier routine run); GET
+  /api/runs newest row carries origin chat, model glm5.3-flash,
+  started/finished ISO and outcome ok; GET /api/works/w-1797564802-1 has
+  started_at, finished_at, usage {tokens_in 39, tokens_out 437, cost 0}
+  and the transcript carries the per-call usage row. Suite: 127 passed,
+  0 failed, 2 ignored, 0 warnings; svelte-check 0/0.
