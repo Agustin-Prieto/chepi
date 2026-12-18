@@ -36,6 +36,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "question_input",
         sql: include_str!("migrations/0004_question_input.sql"),
     },
+    Migration {
+        version: 5,
+        name: "bus_messages",
+        sql: include_str!("migrations/0005_bus_messages.sql"),
+    },
 ];
 
 /// The highest applied version, or 0 on a fresh database.

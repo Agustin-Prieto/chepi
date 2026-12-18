@@ -8,6 +8,8 @@ use strands::{ToolError, tools};
 
 use chepi_port::computer::{Computer, ExecOutcome};
 
+use crate::{BusRequest, BusSink};
+
 /// Tools that execute through the bot's `Computer` port.
 pub struct ComputerTools {
     computer: Arc<dyn Computer>,
@@ -70,6 +72,34 @@ fn text_outcome(outcome: ExecOutcome) -> Result<String, ToolError> {
             "exit code {}\nstdout: {}\nstderr: {}",
             outcome.exit_code, outcome.stdout, outcome.stderr
         ))
+    }
+}
+
+/// The conversation tools that reach beyond the computer (design §6): the
+/// bot-to-bot bus. `send_to_bot` is a tool source not bound to the
+/// Computer — it delivers through the injected [`BusSink`], which the
+/// daemon wires to its bus handler and tests to a fake.
+pub struct BusTools {
+    bus: BusSink,
+}
+
+impl BusTools {
+    pub fn new(bus: BusSink) -> Self {
+        Self { bus }
+    }
+}
+
+#[tools]
+impl BusTools {
+    /// Send a message to another bot through the caterva bus. The result
+    /// is the delivered string, or the denial with the limit that was hit.
+    #[tool]
+    pub async fn send_to_bot(&self, to: String, text: String) -> Result<String, ToolError> {
+        let request = BusRequest { to, text };
+        match (self.bus)(request) {
+            Ok(ack) => Ok(ack.detail),
+            Err(reason) => Err(ToolError::msg(&reason)),
+        }
     }
 }
 
@@ -204,6 +234,85 @@ mod tests {
         match &result.content[0] {
             ToolResultContent::Text(text) => {
                 assert!(text.text.contains("no such file"), "text: {}", text.text)
+            }
+            other => panic!("unexpected content: {other:?}"),
+        }
+    }
+
+    // ── send_to_bot (v2, the Conversation family, design §6) ──
+
+    use std::sync::Mutex;
+
+    use chepi_core::domain::Decision;
+
+    use crate::{BusAck, BusRequest, BusSink, RuntimeDeps};
+
+    /// A fake bus sink that records every request and delivers.
+    fn fake_sink(calls: Arc<Mutex<Vec<BusRequest>>>) -> BusSink {
+        Arc::new(move |request: BusRequest| {
+            calls.lock().unwrap().push(request.clone());
+            Ok(BusAck {
+                delivered: true,
+                detail: format!("delivered to \"{}\"", request.to),
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn send_to_bot_calls_the_bus_sink_with_to_and_text() {
+        let calls = Arc::new(Mutex::new(Vec::<BusRequest>::new()));
+        let tools = Arc::new(BusTools::new(fake_sink(Arc::clone(&calls))));
+
+        let result = run(
+            tools.send_to_bot_tool(),
+            json!({"to": "reviewer", "text": "please review notes.md"}),
+        )
+        .await;
+
+        // The delivered string is the tool result the model sees.
+        assert_eq!(result_text(&result), "delivered to \"reviewer\"");
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            [BusRequest {
+                to: "reviewer".to_string(),
+                text: "please review notes.md".to_string(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bus_denial_is_a_tool_error_the_model_sees() {
+        let sink: BusSink = Arc::new(|_| {
+            Err("bus message denied: chain depth limit reached (3 of 3)".to_string())
+        });
+        let tools = Arc::new(BusTools::new(sink));
+
+        let result = run(tools.send_to_bot_tool(), json!({"to": "b", "text": "hi"})).await;
+        assert_eq!(result.status, strands::types::ToolResultStatus::Error);
+        match &result.content[0] {
+            ToolResultContent::Text(text) => {
+                assert!(text.text.contains("chain depth"), "text: {}", text.text)
+            }
+            other => panic!("unexpected content: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_bus_sink_refuses() {
+        // The deps' default sink: no bus handler was wired on this run.
+        let (_, decisions_rx) = tokio::sync::mpsc::unbounded_channel::<Decision>();
+        let deps = RuntimeDeps::new(
+            Arc::new(FakeComputer::new()),
+            Arc::new(tokio::sync::Mutex::new(decisions_rx)),
+            Arc::new(|_| Err(strands::Error::other("no model in this test"))),
+        );
+        let tools = Arc::new(BusTools::new(deps.bus.clone()));
+
+        let result = run(tools.send_to_bot_tool(), json!({"to": "b", "text": "hi"})).await;
+        assert_eq!(result.status, strands::types::ToolResultStatus::Error);
+        match &result.content[0] {
+            ToolResultContent::Text(text) => {
+                assert!(text.text.contains("not wired"), "text: {}", text.text)
             }
             other => panic!("unexpected content: {other:?}"),
         }

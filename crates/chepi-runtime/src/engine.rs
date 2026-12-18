@@ -16,8 +16,8 @@ use chepi_port::runtime::RuntimeError;
 
 use crate::audit;
 use crate::permissions::PermissionGate;
-use crate::tools::ComputerTools;
-use crate::{AuditSink, Clock, DecisionSource, EventSink, ModelSeam, QuestionSink};
+use crate::tools::{BusTools, ComputerTools};
+use crate::{AuditSink, BusRequest, BusSink, Clock, DecisionSource, EventSink, ModelSeam, QuestionSink};
 
 /// How a run's conversation persists (design §6 session.rs): a session id
 /// over a storage backend, restored by the next run with the same id. The
@@ -49,6 +49,9 @@ pub struct RuntimeDeps {
     pub now_secs: Clock,
     /// The model seam: the bot's brain as a strands Model.
     pub model: ModelSeam,
+    /// The bot-to-bot bus (v2): where `send_to_bot` delivers. The default
+    /// refuses — a run with no bus handler wired cannot message a peer.
+    pub bus: BusSink,
     /// When set, the run's conversation persists and resumes under the
     /// session id; unset, every run starts fresh.
     pub session: Option<SessionPersistence>,
@@ -71,6 +74,12 @@ impl RuntimeDeps {
                     .unwrap_or(0)
             }),
             model,
+            bus: Arc::new(|request: BusRequest| {
+                Err(format!(
+                    "send_to_bot is not wired on this run: no bus handler to deliver to \"{}\"",
+                    request.to
+                ))
+            }),
             session: None,
         }
     }
@@ -114,7 +123,7 @@ pub fn build_agent(bot: &Bot, deps: &RuntimeDeps, work: &Work) -> strands::Resul
         .system_prompt(system_prompt(bot))
         .name(&bot.name)
         .printer(false)
-        .tools(enabled_tools(bot, &deps.computer))
+        .tools(enabled_tools(bot, deps))
         .intervention(gate)
         .context_manager(ContextManagerStrategy::Auto);
     let mut agent = match &deps.session {
@@ -131,11 +140,14 @@ pub fn build_agent(bot: &Bot, deps: &RuntimeDeps, work: &Work) -> strands::Resul
     Ok(agent)
 }
 
-/// The bot's bound tools, in binding order, each over the bot's computer.
-/// Deny-bound tools stay registered: the gate blocks them with a reason the
-/// model sees (design §3: the UI shows every tool with its policy).
-fn enabled_tools(bot: &Bot, computer: &Arc<dyn Computer>) -> Vec<ToolSource> {
-    let tools = Arc::new(ComputerTools::new(computer.clone()));
+/// The bot's bound tools, in binding order, each over the bot's computer
+/// (the bus tools reach the injected sink instead — `send_to_bot` is a
+/// Conversation tool not bound to the Computer, design §6). Deny-bound
+/// tools stay registered: the gate blocks them with a reason the model
+/// sees (design §3: the UI shows every tool with its policy).
+fn enabled_tools(bot: &Bot, deps: &RuntimeDeps) -> Vec<ToolSource> {
+    let tools = Arc::new(ComputerTools::new(deps.computer.clone()));
+    let bus_tools = Arc::new(BusTools::new(deps.bus.clone()));
     let mut seen = HashSet::new();
     let mut sources = Vec::new();
     for binding in &bot.tools {
@@ -147,6 +159,7 @@ fn enabled_tools(bot: &Bot, computer: &Arc<dyn Computer>) -> Vec<ToolSource> {
             "fs_write" => ToolSource::from(tools.fs_write_tool()),
             "fs_list" => ToolSource::from(tools.fs_list_tool()),
             "exec" => ToolSource::from(tools.exec_tool()),
+            "send_to_bot" => ToolSource::from(bus_tools.send_to_bot_tool()),
             _ => continue,
         };
         sources.push(source);
@@ -207,7 +220,7 @@ mod tests {
     use strands::models::Model;
     use strands::testing::{MockModel, MockTurn};
 
-    use chepi_core::domain::{PermissionPolicy, ToolBinding};
+    use chepi_core::domain::{Decision, PermissionPolicy, Question, ToolBinding};
     use chepi_core::ids::{BotId, ConnectionId, WorkId};
     use chepi_port::computer::Computer;
     use chepi_port::fakes::FakeComputer;
@@ -314,6 +327,76 @@ mod tests {
         let error = build_agent(&delegated, &deps(Arc::new(FakeComputer::new()), MockModel::new()), &work())
             .unwrap_err();
         assert!(error.to_string().contains("delegates to runtime connection"));
+    }
+
+    /// A `send_to_bot` binding with the `ask` policy raises a Question
+    /// before the bus sink is called, like any bound tool (S3).
+    #[tokio::test]
+    async fn a_send_to_bot_binding_with_ask_policy_raises_a_question_first() {
+        use std::sync::Mutex;
+
+        use strands::types::{ContentBlock, ToolUseBlock};
+
+        use crate::permissions::PermissionGate;
+        use crate::{BusAck, BusRequest, BusSink};
+
+        let calls = Arc::new(Mutex::new(Vec::<BusRequest>::new()));
+        let sink: BusSink = {
+            let calls = Arc::clone(&calls);
+            Arc::new(move |request: BusRequest| {
+                calls.lock().unwrap().push(request.clone());
+                Ok(BusAck {
+                    delivered: true,
+                    detail: format!("delivered to \"{}\"", request.to),
+                })
+            })
+        };
+        let questions = Arc::new(Mutex::new(Vec::<Question>::new()));
+        let (decisions_tx, decisions_rx) = tokio::sync::mpsc::unbounded_channel::<Decision>();
+        let questions_sink: crate::QuestionSink = {
+            let questions = Arc::clone(&questions);
+            Arc::new(move |question| questions.lock().unwrap().push(question))
+        };
+        let gate = PermissionGate::new(
+            &bot(&[("send_to_bot", PermissionPolicy::Ask)]),
+            Some(&work().id),
+            questions_sink,
+            Arc::new(|_| {}),
+            Arc::new(tokio::sync::Mutex::new(decisions_rx)),
+        );
+        let bus_tools = Arc::new(BusTools::new(sink));
+        let mut agent = Agent::builder()
+            .model(MockModel::from_turns([
+                MockTurn::content([ContentBlock::ToolUse(ToolUseBlock::new(
+                    "send_to_bot",
+                    "t-1",
+                    serde_json::json!({"to": "reviewer", "text": "please review"}),
+                ))]),
+                MockTurn::text("sent it"),
+            ]))
+            .printer(false)
+            .tools(vec![ToolSource::from(bus_tools.send_to_bot_tool())])
+            .intervention(gate)
+            .build()
+            .unwrap();
+
+        // The loop suspends on the question before anything is delivered.
+        let task = tokio::spawn(async move { agent.invoke("hand it over").await.unwrap().to_string() });
+        for _ in 0..2000 {
+            if !questions.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        let question = questions.lock().unwrap()[0].clone();
+        assert_eq!(question.tool, "send_to_bot");
+        assert!(question.prompt.contains("reviewer"), "{}", question.prompt);
+        assert!(calls.lock().unwrap().is_empty(), "nothing delivered before the decision");
+
+        // Allowing resumes the loop; the sink fires exactly once.
+        decisions_tx.send(Decision::AllowOnce).unwrap();
+        assert_eq!(task.await.unwrap(), "sent it");
+        assert_eq!(calls.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

@@ -1773,3 +1773,599 @@ async fn a_tool_run_flows_end_to_end_from_api_to_sse_transcript_and_works() {
         .unwrap();
     assert_eq!(bot["status"], "idle");
 }
+
+// ── Caterva bus (v2, S1–S6) ────────────────────────────────
+
+use chepi_core::domain::{Bot, Brain, BrainParams, Caterva, RuntimeKind};
+use chepi_core::ids::{CatervaId, ConnectionId};
+use chepi_runtime::BusRequest;
+use chepi_store::repos::BusEntry;
+
+use chepi_daemon::bus;
+use chepi_daemon::chat::RunOrigin;
+
+/// A scripted `send_to_bot` tool call.
+fn send_to_bot_turn(id: &str, to: &str, text: &str) -> MockTurn {
+    MockTurn::content([ContentBlock::ToolUse(ToolUseBlock::new(
+        "send_to_bot",
+        id,
+        json!({"to": to, "text": text}),
+    ))])
+}
+
+/// A seam that gives each named bot its own scripted model (bus tests: the
+/// sender and the target run different scripts). Unnamed bots replay a
+/// plain acknowledgement.
+fn seam_per_bot(models: Vec<(&str, MockModel)>) -> ModelSeam {
+    let models: std::collections::HashMap<String, MockModel> = models
+        .into_iter()
+        .map(|(id, model)| (id.to_string(), model))
+        .collect();
+    Arc::new(move |bot: &Bot| {
+        let model = models
+            .get(bot.id.as_str())
+            .cloned()
+            .unwrap_or_else(|| MockModel::new().with_turn("ack"));
+        Ok(Arc::new(model) as Arc<dyn Model>)
+    })
+}
+
+/// Creates a bot in the given caterva through the API.
+async fn create_bot_in(h: &Harness, name: &str, caterva: &str, tools: Value) -> String {
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        "/api/bots",
+        Some(json!({
+            "name": name,
+            "caterva_id": caterva,
+            "provider": "conn-1",
+            "model": "nan/large",
+            "tools": tools,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["bot"]["id"].as_str().unwrap().to_string()
+}
+
+/// A store-level bot with a brain, for the direct bus handler tests.
+fn brainy_bot(id: &str, enabled: bool) -> Bot {
+    Bot {
+        id: BotId::new(id),
+        name: id.to_string(),
+        color: "#7c5cff".to_string(),
+        instructions: String::new(),
+        enabled,
+        brain: Some(Brain {
+            connection: ConnectionId::new("conn-1"),
+            model: "nan/large".to_string(),
+            params: BrainParams::default(),
+        }),
+        runtime: RuntimeKind::Chepi,
+        computer: None,
+        tools: Vec::new(),
+    }
+}
+
+/// Puts a caterva row whose members are `bots`.
+fn put_caterva(h: &Harness, id: &str, bots: &[&str]) {
+    h.state
+        .store
+        .put_caterva(
+            &Caterva {
+                id: CatervaId::new(id),
+                name: id.to_string(),
+                bot_ids: bots.iter().map(|bot| BotId::new(*bot)).collect(),
+            },
+            (h.state.clock)(),
+        )
+        .unwrap();
+}
+
+fn bus_request(to: &str, text: &str) -> BusRequest {
+    BusRequest {
+        to: to.to_string(),
+        text: text.to_string(),
+    }
+}
+
+/// Asserts the delivery was refused with `needle` in the reason, and that
+/// the refusal left the store untouched: no bus row, no work on the
+/// target. Returns the reason for further assertions.
+fn assert_denied(
+    h: &Harness,
+    result: Result<chepi_runtime::BusAck, String>,
+    needle: &str,
+    target: &str,
+) -> String {
+    let error = result.unwrap_err();
+    assert!(error.contains(needle), "reason: {error}");
+    assert!(h.state.store.list_bus_messages(None).unwrap().is_empty());
+    assert!(
+        h.state
+            .store
+            .list_works(Some(&BotId::new(target)))
+            .unwrap()
+            .is_empty()
+    );
+    error
+}
+
+/// The first tool result the request carries (the denial or the delivery
+/// the model saw after its `send_to_bot` call).
+fn tool_result_text(request: &strands::models::ModelRequest) -> Option<String> {
+    request.messages.iter().rev().find_map(|message| {
+        message.content.iter().find_map(|block| match block {
+            ContentBlock::ToolResult(result) => match &result.content[0] {
+                strands::types::ToolResultContent::Text(text) => Some(text.text.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+    })
+}
+
+/// The bus handler delivers to a peer: the row is recorded and the
+/// target's work starts detached (the handler returns at once).
+#[tokio::test]
+async fn the_bus_handler_delivers_to_a_peer_and_fires_its_work() {
+    let h = Harness::new(simple_model());
+    h.state.store.put_bot(&brainy_bot("a", true), (h.state.clock)()).unwrap();
+    h.state.store.put_bot(&brainy_bot("b", true), (h.state.clock)()).unwrap();
+    put_caterva(&h, "home", &["a", "b"]);
+
+    let ack = bus::deliver(
+        &h.state,
+        &BotId::new("a"),
+        bus_request("b", "please review notes.md"),
+        &RunOrigin::Chat,
+    )
+    .unwrap();
+    assert!(ack.delivered, "{ack:?}");
+    assert!(ack.detail.contains("delivered"), "{:?}", ack.detail);
+
+    // The row: a→b, depth 1 (a root run's message), a fresh thread id.
+    let rows = h.state.store.list_bus_messages(None).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].from_bot, BotId::new("a"));
+    assert_eq!(rows[0].to_bot, BotId::new("b"));
+    assert_eq!(rows[0].text, "please review notes.md");
+    assert_eq!(rows[0].depth, 1);
+    assert_eq!(rows[0].at_secs, 1_000_000);
+    assert!(rows[0].thread.starts_with("t-"), "{}", rows[0].thread);
+
+    // The target's work started detached and runs to its end.
+    wait_until(|| !h.state.store.running_works().unwrap().is_empty()).await;
+    wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
+    let works = h.state.store.list_works(Some(&BotId::new("b"))).unwrap();
+    assert_eq!(works.len(), 1, "{works:?}");
+    assert_eq!(works[0].status, WorkStatus::Done);
+}
+
+/// Peer check (S1): a target in another caterva — or with no caterva at
+/// all — is not a peer.
+#[tokio::test]
+async fn the_bus_handler_denies_a_target_outside_the_senders_caterva() {
+    let h = Harness::new(simple_model());
+    h.state.store.put_bot(&brainy_bot("a", true), (h.state.clock)()).unwrap();
+    h.state.store.put_bot(&brainy_bot("b", true), (h.state.clock)()).unwrap();
+    h.state.store.put_bot(&brainy_bot("c", true), (h.state.clock)()).unwrap();
+    // a's caterva has only a; b sits in another caterva; c in none.
+    put_caterva(&h, "home", &["a"]);
+    put_caterva(&h, "away", &["b"]);
+
+    let origin = RunOrigin::Chat;
+    let result = bus::deliver(&h.state, &BotId::new("a"), bus_request("b", "hi"), &origin);
+    assert_denied(&h, result, "not a peer", "b");
+    let result = bus::deliver(&h.state, &BotId::new("a"), bus_request("c", "hi"), &origin);
+    assert_denied(&h, result, "not a peer", "c");
+}
+
+/// A disabled target, a target without a brain and a busy target are all
+/// refused before anything is recorded.
+#[tokio::test]
+async fn the_bus_handler_denies_a_disabled_brainless_or_busy_target() {
+    let h = Harness::new(simple_model());
+    h.state.store.put_bot(&brainy_bot("a", true), (h.state.clock)()).unwrap();
+    h.state.store.put_bot(&brainy_bot("off", false), (h.state.clock)()).unwrap();
+    h.state.store.put_bot(&brainy_bot("brainless-off-b", true), (h.state.clock)()).unwrap();
+    let mut brainless = brainy_bot("brainless", true);
+    brainless.brain = None;
+    h.state.store.put_bot(&brainless, (h.state.clock)()).unwrap();
+    h.state.store.put_bot(&brainy_bot("busy", true), (h.state.clock)()).unwrap();
+    put_caterva(&h, "home", &["a", "off", "brainless", "busy"]);
+
+    h.state
+        .store
+        .start_work(
+            &Work {
+                id: WorkId::new("w-busy"),
+                bot: BotId::new("busy"),
+                status: WorkStatus::Running,
+            },
+            (h.state.clock)(),
+        )
+        .unwrap();
+
+    let origin = RunOrigin::Chat;
+    let result = bus::deliver(&h.state, &BotId::new("a"), bus_request("off", "hi"), &origin);
+    assert_denied(&h, result, "is disabled", "off");
+    let result = bus::deliver(&h.state, &BotId::new("a"), bus_request("brainless", "hi"), &origin);
+    assert_denied(&h, result, "has no brain", "brainless");
+    let result = bus::deliver(&h.state, &BotId::new("a"), bus_request("busy", "hi"), &origin);
+    // The busy target already carries its running work, so only the
+    // no-record invariant applies here.
+    let error = result.unwrap_err();
+    assert!(error.contains("already has a work running"), "{error}");
+    assert!(h.state.store.list_bus_messages(None).unwrap().is_empty());
+}
+
+/// Chain depth (S4): a reply that would be depth 3 — the default limit —
+/// is denied with the limit named.
+#[tokio::test]
+async fn the_bus_handler_denies_at_the_chain_depth_limit() {
+    let h = Harness::new(simple_model());
+    h.state.store.put_bot(&brainy_bot("a", true), (h.state.clock)()).unwrap();
+    h.state.store.put_bot(&brainy_bot("b", true), (h.state.clock)()).unwrap();
+    put_caterva(&h, "home", &["a", "b"]);
+
+    // The sender's run was triggered by a bus message at depth 2, so its
+    // reply would be depth 3: the default chain-depth limit.
+    let origin = RunOrigin::Bot {
+        from: BotId::new("a"),
+        thread: "t-chain".to_string(),
+        depth: 2,
+    };
+    let result = bus::deliver(&h.state, &BotId::new("a"), bus_request("b", "hi"), &origin);
+    let error = assert_denied(&h, result, "chain depth", "b");
+    assert!(error.contains("3 of 3"), "{error}");
+
+    // One below the limit: a reply at depth 2 goes through.
+    let origin = RunOrigin::Bot {
+        from: BotId::new("a"),
+        thread: "t-chain".to_string(),
+        depth: 1,
+    };
+    let ack = bus::deliver(&h.state, &BotId::new("a"), bus_request("b", "hi"), &origin).unwrap();
+    assert!(ack.delivered);
+    let rows = h.state.store.list_bus_messages(None).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].depth, 2);
+    assert_eq!(rows[0].thread, "t-chain");
+}
+
+/// Thread turns (S4): a thread at the default 40-turn limit denies the
+/// next message naming the limit (the pair is uninvolved, so the denial
+/// is unambiguous).
+#[tokio::test]
+async fn the_bus_handler_denies_at_the_thread_turns_limit() {
+    let h = Harness::new(simple_model());
+    for id in ["a", "b", "c", "d"] {
+        h.state.store.put_bot(&brainy_bot(id, true), (h.state.clock)()).unwrap();
+    }
+    put_caterva(&h, "home", &["a", "b", "c", "d"]);
+    let now = (h.state.clock)();
+    for i in 0..40 {
+        h.state
+            .store
+            .insert_bus_message(&BusEntry {
+                from_bot: BotId::new("c"),
+                to_bot: BotId::new("d"),
+                text: format!("turn {i}"),
+                thread: "t-full".to_string(),
+                depth: 1,
+                at_secs: now,
+            })
+            .unwrap();
+    }
+
+    // The sender's run was triggered by a message in the full thread.
+    let origin = RunOrigin::Bot {
+        from: BotId::new("a"),
+        thread: "t-full".to_string(),
+        depth: 1,
+    };
+    let result = bus::deliver(&h.state, &BotId::new("a"), bus_request("b", "hi"), &origin);
+    let error = result.unwrap_err();
+    assert!(error.contains("turns per thread"), "{error}");
+    assert!(error.contains("40 of 40"), "{error}");
+    assert!(h.state.store.list_bus_messages(Some("t-full")).unwrap().len() == 40);
+    assert!(h.state.store.list_works(Some(&BotId::new("b"))).unwrap().is_empty());
+}
+
+/// Pair rate (S4): ten messages exchanged by the pair in the current hour
+/// deny the next one; a message that arrived before the hour does not
+/// count toward the limit.
+#[tokio::test]
+async fn the_bus_handler_denies_at_the_pair_rate_limit_and_honors_the_window() {
+    let h = Harness::new(simple_model());
+    for id in ["a", "b", "c"] {
+        h.state.store.put_bot(&brainy_bot(id, true), (h.state.clock)()).unwrap();
+    }
+    put_caterva(&h, "home", &["a", "b", "c"]);
+    let now = (h.state.clock)();
+    for i in 0..10 {
+        h.state
+            .store
+            .insert_bus_message(&BusEntry {
+                from_bot: BotId::new("a"),
+                to_bot: BotId::new("b"),
+                text: format!("ping {i}"),
+                thread: format!("t-pair-{i}"),
+                depth: 1,
+                at_secs: now,
+            })
+            .unwrap();
+    }
+
+    let result = bus::deliver(
+        &h.state,
+        &BotId::new("a"),
+        bus_request("b", "hi"),
+        &RunOrigin::Chat,
+    );
+    let error = result.unwrap_err();
+    assert!(error.contains("rate per pair"), "{error}");
+    assert!(error.contains("10 of 10"), "{error}");
+    assert!(h.state.store.list_works(Some(&BotId::new("b"))).unwrap().is_empty());
+
+    // The window: one message the pair exchanged before the current hour
+    // began does not count — nine recent ones stay under the limit.
+    let hour_start = now - now % 3600;
+    for i in 0..9 {
+        h.state
+            .store
+            .insert_bus_message(&BusEntry {
+                from_bot: BotId::new("a"),
+                to_bot: BotId::new("c"),
+                text: format!("ping {i}"),
+                thread: format!("t-window-{i}"),
+                depth: 1,
+                at_secs: now,
+            })
+            .unwrap();
+    }
+    h.state
+        .store
+        .insert_bus_message(&BusEntry {
+            from_bot: BotId::new("a"),
+            to_bot: BotId::new("c"),
+            text: "old".to_string(),
+            thread: "t-window-old".to_string(),
+            depth: 1,
+            at_secs: hour_start - 1,
+        })
+        .unwrap();
+    let ack = bus::deliver(
+        &h.state,
+        &BotId::new("a"),
+        bus_request("c", "still allowed"),
+        &RunOrigin::Chat,
+    )
+    .unwrap();
+    assert!(ack.delivered, "{ack:?}");
+}
+
+/// Hourly cap (S4): thirty messages the sender sent in the current hour
+/// deny the next one naming the limit (the pair is uninvolved).
+#[tokio::test]
+async fn the_bus_handler_denies_at_the_senders_hourly_cap() {
+    let h = Harness::new(simple_model());
+    for id in ["a", "b", "c"] {
+        h.state.store.put_bot(&brainy_bot(id, true), (h.state.clock)()).unwrap();
+    }
+    put_caterva(&h, "home", &["a", "b", "c"]);
+    let now = (h.state.clock)();
+    for i in 0..30 {
+        h.state
+            .store
+            .insert_bus_message(&BusEntry {
+                from_bot: BotId::new("a"),
+                to_bot: BotId::new("c"),
+                text: format!("blast {i}"),
+                thread: format!("t-hour-{i}"),
+                depth: 1,
+                at_secs: now,
+            })
+            .unwrap();
+    }
+
+    let result = bus::deliver(
+        &h.state,
+        &BotId::new("a"),
+        bus_request("b", "hi"),
+        &RunOrigin::Chat,
+    );
+    let error = result.unwrap_err();
+    assert!(error.contains("hourly cap"), "{error}");
+    assert!(error.contains("30 of 30"), "{error}");
+    assert!(h.state.store.list_works(Some(&BotId::new("b"))).unwrap().is_empty());
+}
+
+/// End to end (S6): A's scripted run calls `send_to_bot`; the target's
+/// work starts detached, its reply lands on its timeline, the run is
+/// recorded with the `bot` origin and the wire carries the sender.
+#[tokio::test]
+async fn a_send_to_bot_delivery_fires_the_peers_work_with_the_bot_origin() {
+    let model_a = MockModel::from_turns([
+        send_to_bot_turn("t-1", "reviewer", "please review notes.md"),
+        MockTurn::text("handed over"),
+    ]);
+    let model_b = MockModel::new().with_turn("reviewed, looks good");
+    let h = Harness::new(seam_per_bot(vec![
+        ("engineer", model_a.clone()),
+        ("reviewer", model_b),
+    ]));
+    let a_id = create_bot(&h, "Engineer", json!([{"tool": "send_to_bot", "policy": "auto"}])).await;
+    let b_id = create_bot(&h, "Reviewer", json!([])).await;
+
+    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> =
+        Arc::new(|(kind, payload): &(String, Value)| {
+            kind == "work.finished" && payload["origin"] == "bot"
+        });
+    let reader = spawn_sse_reader(h.app.clone(), stop);
+    wait_for_subscribers(&h.state.hub).await;
+
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{a_id}/chat"),
+        Some(json!({"content": "hand this to the reviewer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The bus row: a→b, depth 1, a fresh thread.
+    wait_until(|| !h.state.store.list_bus_messages(None).unwrap().is_empty()).await;
+    let rows = h.state.store.list_bus_messages(None).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].from_bot, BotId::new(&a_id));
+    assert_eq!(rows[0].to_bot, BotId::new(&b_id));
+    assert_eq!(rows[0].text, "please review notes.md");
+    assert_eq!(rows[0].depth, 1);
+    assert_eq!(rows[0].at_secs, 1_000_000);
+    let thread = rows[0].thread.clone();
+    assert!(thread.starts_with("t-"), "{thread}");
+
+    // The target's reply lands on its timeline; the incoming message and
+    // the reply both carry the work origin (the messages table CHECK is
+    // chat|routine|work — the runs carry "bot").
+    wait_until(|| {
+        let messages = h.state.store.list_messages(Some(&BotId::new(&b_id))).unwrap();
+        messages.len() == 2 && messages[1].text == "reviewed, looks good"
+    })
+    .await;
+    let messages = h.state.store.list_messages(Some(&BotId::new(&b_id))).unwrap();
+    assert_eq!(messages[0].origin.as_str(), "work");
+    assert_eq!(messages[0].role.as_str(), "user");
+    assert_eq!(messages[0].text, "please review notes.md");
+    assert_eq!(messages[1].origin.as_str(), "work");
+    assert_eq!(messages[1].role.as_str(), "assistant");
+
+    // One run recorded with the bot origin (the target's); the sender's
+    // own run stays a chat run.
+    wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
+    let runs = h.state.store.list_runs(None).unwrap();
+    assert_eq!(
+        runs.iter().filter(|run| run.origin.as_deref() == Some("bot")).count(),
+        1,
+        "{runs:?}"
+    );
+    assert_eq!(
+        runs.iter().filter(|run| run.origin.as_deref() == Some("chat")).count(),
+        1,
+        "{runs:?}"
+    );
+    assert_eq!(
+        runs.iter().find(|run| run.origin.as_deref() == Some("bot")).unwrap().bot,
+        BotId::new(&b_id)
+    );
+
+    // The sender's model saw the delivered string, naming the thread.
+    let request = &model_a.requests()[1];
+    let tool_text = tool_result_text(request).expect("tool result");
+    assert!(tool_text.contains("delivered"), "{tool_text}");
+    assert!(tool_text.contains(&thread), "{tool_text}");
+
+    // The wire: the target's work events carry the bot origin and the
+    // sender, so the SPA badge can show it.
+    let events = reader.await.unwrap();
+    let started = &events
+        .iter()
+        .find(|(k, v)| k == "work.started" && v["origin"] == "bot")
+        .expect("bot work.started")
+        .1;
+    assert_eq!(started["bot_id"], b_id.as_str(), "{started}");
+    assert_eq!(started["from_bot"], a_id.as_str(), "{started}");
+    let finished = &events
+        .iter()
+        .find(|(k, v)| k == "work.finished" && v["origin"] == "bot")
+        .expect("bot work.finished")
+        .1;
+    assert_eq!(finished["bot_id"], b_id.as_str(), "{finished}");
+    assert_eq!(finished["from_bot"], a_id.as_str(), "{finished}");
+    assert_eq!(finished["result"]["status"], "done", "{finished}");
+    assert_eq!(finished["result"]["text"], "reviewed, looks good", "{finished}");
+}
+
+/// End to end: a target in another caterva is denied by the bus handler
+/// and the denial reaches the sender's model as the tool result.
+#[tokio::test]
+async fn a_send_to_bot_to_an_outside_caterva_is_denied_to_the_model() {
+    let model_a = MockModel::from_turns([
+        send_to_bot_turn("t-1", "outsider", "hello over there"),
+        MockTurn::text("they are not one of us"),
+    ]);
+    let h = Harness::new(seam_per_bot(vec![("engineer", model_a.clone())]));
+    let a_id = create_bot(&h, "Engineer", json!([{"tool": "send_to_bot", "policy": "auto"}])).await;
+    let b_id = create_bot_in(&h, "Outsider", "away", json!([])).await;
+
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{a_id}/chat"),
+        Some(json!({"content": "greet the outsider"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
+
+    // Nothing was recorded, nothing fired on the target.
+    assert!(h.state.store.list_bus_messages(None).unwrap().is_empty());
+    assert!(h.state.store.list_works(Some(&BotId::new(&b_id))).unwrap().is_empty());
+
+    // The denial reached the sender's model: the tool result names the
+    // peer check.
+    let request = &model_a.requests()[1];
+    let tool_text = tool_result_text(request).expect("tool result");
+    assert!(tool_text.contains("not a peer"), "{tool_text}");
+    assert!(tool_text.contains("no shared caterva"), "{tool_text}");
+}
+
+/// Thread/depth plumbing (S5): a bot-triggered run continues the same
+/// thread at depth + 1.
+#[tokio::test]
+async fn a_bus_reply_continues_the_same_thread_at_depth_plus_one() {
+    let model_a = MockModel::from_turns([
+        send_to_bot_turn("t-1", "reviewer", "start the thread"),
+        MockTurn::text("started"),
+    ]);
+    let model_b = MockModel::from_turns([
+        send_to_bot_turn("t-2", "fixer", "continuing the thread"),
+        MockTurn::text("passed it on"),
+    ]);
+    let h = Harness::new(seam_per_bot(vec![
+        ("engineer", model_a),
+        ("reviewer", model_b),
+        ("fixer", MockModel::new().with_turn("on it")),
+    ]));
+    let _a = create_bot(&h, "Engineer", json!([{"tool": "send_to_bot", "policy": "auto"}])).await;
+    let _b = create_bot(&h, "Reviewer", json!([{"tool": "send_to_bot", "policy": "auto"}])).await;
+    let c_id = create_bot(&h, "Fixer", json!([])).await;
+
+    let (status, _) = send_json(
+        &h.app,
+        "POST",
+        "/api/bots/engineer/chat",
+        Some(json!({"content": "start the chain"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Two hops on one thread: A→B at depth 1, B→C at depth 2.
+    wait_until(|| h.state.store.list_bus_messages(None).unwrap().len() == 2).await;
+    let rows = h.state.store.list_bus_messages(None).unwrap();
+    assert_eq!(rows[0].depth, 1, "{rows:?}");
+    assert_eq!(rows[1].depth, 2, "{rows:?}");
+    assert_eq!(rows[1].thread, rows[0].thread, "{rows:?}");
+    assert_eq!(rows[1].from_bot, BotId::new("reviewer"));
+    assert_eq!(rows[1].to_bot, BotId::new(&c_id));
+
+    // C received the continuation on its timeline.
+    wait_until(|| {
+        let messages = h.state.store.list_messages(Some(&BotId::new(&c_id))).unwrap();
+        !messages.is_empty() && messages[0].text == "continuing the thread"
+    })
+    .await;
+}

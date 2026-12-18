@@ -4,6 +4,7 @@
 //! fakes through [`state::DaemonState::builder`].
 
 pub mod auth;
+pub mod bus;
 pub mod chat;
 pub mod computer;
 pub mod config;

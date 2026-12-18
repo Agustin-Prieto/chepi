@@ -15,8 +15,8 @@ use chepi_core::ids::{
 };
 use chepi_core::routine::Routine;
 use chepi_store::repos::{
-    AuditRecord, MessageOrigin, MessageRecord, MessageRole, QuestionRecord, RunRecord, UsageEntry,
-    WorkRecord,
+    AuditRecord, BusEntry, MessageOrigin, MessageRecord, MessageRole, QuestionRecord, RunRecord,
+    UsageEntry, WorkRecord,
 };
 use chepi_store::{Store, StoreConfig};
 use serde_json::json;
@@ -97,14 +97,14 @@ fn column_names(db: &PathBuf, table: &str) -> Vec<String> {
 fn migrations_are_idempotent_and_open_twice_is_a_no_op() {
     let scratch = Scratch::new();
     let store = open(&scratch);
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 5);
     store.put_bot(&engineer_bot("b1"), 1).unwrap();
     drop(store);
 
     // Reopening the same database re-runs the migrations harmlessly and
     // keeps the data.
     let store = open(&scratch);
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 5);
     assert!(store.get_bot(&BotId::new("b1")).unwrap().is_some());
 
     // Exactly the shipped migrations were applied, exactly once.
@@ -112,11 +112,11 @@ fn migrations_are_idempotent_and_open_twice_is_a_no_op() {
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(count, 4);
+    assert_eq!(count, 5);
     let version: i64 = conn
         .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 }
 
 #[test]
@@ -894,4 +894,93 @@ fn audit_inserts_and_reads_back() {
         .query_row("SELECT outcome FROM audit_log WHERE id = 1", [], |row| row.get(0))
         .unwrap();
     assert_eq!(outcome, "ok");
+}
+
+// --- Caterva bus (v2 S5) ---------------------------------------------------
+
+/// One bus message as the daemon records it.
+fn bus_entry(from: &str, to: &str, thread: &str, depth: u32, at: u64) -> BusEntry {
+    BusEntry {
+        from_bot: BotId::new(from),
+        to_bot: BotId::new(to),
+        text: format!("{from} asks {to}"),
+        thread: thread.to_string(),
+        depth,
+        at_secs: at,
+    }
+}
+
+#[test]
+fn bus_messages_round_trip_with_thread_depth_and_time() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    store.put_bot(&engineer_bot("a"), 1).unwrap();
+    store.put_bot(&engineer_bot("b"), 1).unwrap();
+
+    let id = store
+        .insert_bus_message(&bus_entry("a", "b", "t-1", 1, 100))
+        .unwrap();
+    assert!(id > 0);
+
+    let rows = store.list_bus_messages(None).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].from_bot, BotId::new("a"));
+    assert_eq!(rows[0].to_bot, BotId::new("b"));
+    assert_eq!(rows[0].text, "a asks b");
+    assert_eq!(rows[0].thread, "t-1");
+    assert_eq!(rows[0].depth, 1);
+    assert_eq!(rows[0].at_secs, 100);
+
+    // A thread filter narrows; another thread is empty.
+    assert_eq!(store.list_bus_messages(Some("t-1")).unwrap().len(), 1);
+    assert_eq!(store.list_bus_messages(Some("t-2")).unwrap().len(), 0);
+}
+
+#[test]
+fn bus_measurements_count_chain_depth_turns_pair_and_hourly_sends() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    for id in ["a", "b"] {
+        store.put_bot(&engineer_bot(id), 1).unwrap();
+    }
+
+    // Thread t-1: a→b opens the chain at depth 1, b→a replies at depth 2
+    // (its parent's depth + 1), a→b answers at depth 3.
+    store.insert_bus_message(&bus_entry("a", "b", "t-1", 1, 3600)).unwrap();
+    store.insert_bus_message(&bus_entry("b", "a", "t-1", 2, 3700)).unwrap();
+    store.insert_bus_message(&bus_entry("a", "b", "t-1", 3, 3800)).unwrap();
+
+    // Chain depth of a thread: the depth of its deepest message; an empty
+    // thread has depth 0.
+    assert_eq!(store.bus_thread_depth("t-1").unwrap(), 3);
+    assert_eq!(store.bus_thread_depth("t-none").unwrap(), 0);
+    // Turns in a thread: the count of its messages.
+    assert_eq!(store.bus_thread_turns("t-1").unwrap(), 3);
+    assert_eq!(store.bus_thread_turns("t-none").unwrap(), 0);
+
+    // The current clock hour ends at now = 4000 (it began at 3600).
+    let now = 4000;
+    // Pair rate counts messages the pair exchanged, either direction
+    // (§5: "messages exchanged by this pair in the current window").
+    assert_eq!(
+        store.bus_pair_messages(&BotId::new("a"), &BotId::new("b"), now).unwrap(),
+        3
+    );
+    assert_eq!(
+        store.bus_pair_messages(&BotId::new("b"), &BotId::new("a"), now).unwrap(),
+        3
+    );
+    // The hourly cap counts what each bot sent.
+    assert_eq!(store.bus_bot_hour_messages(&BotId::new("a"), now).unwrap(), 2);
+    assert_eq!(store.bus_bot_hour_messages(&BotId::new("b"), now).unwrap(), 1);
+
+    // Rows outside the current hour do not count: one second before the
+    // hour began, and one after `now` (the clock has not reached it yet).
+    store.insert_bus_message(&bus_entry("a", "b", "t-2", 1, 3599)).unwrap();
+    store.insert_bus_message(&bus_entry("a", "b", "t-3", 1, 5000)).unwrap();
+    assert_eq!(
+        store.bus_pair_messages(&BotId::new("a"), &BotId::new("b"), now).unwrap(),
+        3
+    );
+    assert_eq!(store.bus_bot_hour_messages(&BotId::new("a"), now).unwrap(), 2);
 }

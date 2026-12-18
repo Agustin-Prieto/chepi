@@ -70,6 +70,7 @@ pub struct DaemonState {
     works_started: AtomicU64,
     questions_created: AtomicU64,
     routines_created: AtomicU64,
+    bus_threads_started: AtomicU64,
 }
 
 pub struct DaemonStateBuilder {
@@ -136,6 +137,13 @@ impl DaemonState {
         let n = self.routines_created.fetch_add(1, Ordering::SeqCst) + 1;
         format!("r-{}-{n}", (self.clock)())
     }
+
+    /// The next bus thread id: `t-<unix secs>-<counter>` — the same
+    /// restart-safe shape the work, question and routine ids use.
+    pub fn next_bus_thread_id(&self) -> String {
+        let n = self.bus_threads_started.fetch_add(1, Ordering::SeqCst) + 1;
+        format!("t-{}-{n}", (self.clock)())
+    }
 }
 
 impl DaemonStateBuilder {
@@ -191,6 +199,7 @@ impl DaemonStateBuilder {
             works_started: AtomicU64::new(0),
             questions_created: AtomicU64::new(0),
             routines_created: AtomicU64::new(0),
+            bus_threads_started: AtomicU64::new(0),
         }
     }
 }

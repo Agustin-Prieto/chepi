@@ -6,6 +6,7 @@
 
 pub mod audit;
 pub mod bots;
+pub mod bus;
 pub mod catervas;
 pub mod chats;
 pub mod connections;
@@ -18,6 +19,7 @@ pub mod usage;
 pub mod works;
 
 pub use audit::AuditRecord;
+pub use bus::BusEntry;
 pub use messages::{MessageOrigin, MessageRecord, MessageRole};
 pub use questions::QuestionRecord;
 pub use runs::{RunListing, RunRecord};
