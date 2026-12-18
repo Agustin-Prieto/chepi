@@ -13,6 +13,7 @@ pub mod hub;
 pub mod routes;
 pub mod scheduler;
 pub mod state;
+pub mod storage;
 pub mod sweep;
 
 pub use chepi_runtime::ModelSeam;

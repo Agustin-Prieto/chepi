@@ -25,14 +25,15 @@ impl Store {
     pub fn insert_question(&self, question: &Question, now_secs: u64) -> Result<(), StoreError> {
         self.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO questions (id, bot, work, tool, prompt, decision, created_at, answered_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, NULL)",
+                "INSERT INTO questions (id, bot, work, tool, prompt, input, decision, created_at, answered_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, NULL)",
                 params![
                     question.id.as_str(),
                     question.bot.as_str(),
                     question.work.as_ref().map(WorkId::as_str),
                     question.tool,
                     question.prompt,
+                    question.input,
                     now_secs as i64,
                 ],
             )?;
@@ -65,7 +66,7 @@ impl Store {
     pub fn get_question(&self, id: &QuestionId) -> Result<Option<QuestionRecord>, StoreError> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare_cached(
-                "SELECT id, bot, work, tool, prompt, decision, created_at, answered_at
+                "SELECT id, bot, work, tool, prompt, input, decision, created_at, answered_at
                  FROM questions WHERE id = ?1",
             )?;
             let mut rows = stmt.query(params![id.as_str()])?;
@@ -85,12 +86,12 @@ impl Store {
         self.with_conn(|conn| {
             let (sql, filter) = match bot {
                 Some(bot) => (
-                    "SELECT id, bot, work, tool, prompt, decision, created_at, answered_at
+                    "SELECT id, bot, work, tool, prompt, input, decision, created_at, answered_at
                      FROM questions WHERE decision IS NULL AND bot = ?1 ORDER BY id",
                     params![bot.as_str()],
                 ),
                 None => (
-                    "SELECT id, bot, work, tool, prompt, decision, created_at, answered_at
+                    "SELECT id, bot, work, tool, prompt, input, decision, created_at, answered_at
                      FROM questions WHERE decision IS NULL ORDER BY id",
                     params![],
                 ),
@@ -116,7 +117,7 @@ fn decision_str(decision: Decision) -> &'static str {
 fn question_from_row(
     row: &rusqlite::Row<'_>,
 ) -> Result<QuestionRecord, StoreError> {
-    let decision: Option<String> = row.get(5)?;
+    let decision: Option<String> = row.get(6)?;
     let decision = match decision.as_deref() {
         None => None,
         Some("allow_once") => Some(Decision::AllowOnce),
@@ -135,9 +136,10 @@ fn question_from_row(
             work: row.get::<_, Option<String>>(2)?.map(WorkId::new),
             tool: row.get(3)?,
             prompt: row.get(4)?,
+            input: row.get(5)?,
             decision,
         },
-        created_at_secs: row.get::<_, i64>(6)? as u64,
-        answered_at_secs: row.get::<_, Option<i64>>(7)?.map(|secs| secs as u64),
+        created_at_secs: row.get::<_, i64>(7)? as u64,
+        answered_at_secs: row.get::<_, Option<i64>>(8)?.map(|secs| secs as u64),
     })
 }

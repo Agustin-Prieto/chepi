@@ -12,7 +12,10 @@ use std::sync::Mutex;
 use chepi_core::domain::{AuditEntry, Bot, ChatSession, Decision, Question, Usage, Work, WorkStatus};
 use chepi_core::ids::{BotId, ChatSessionId, WorkId};
 use chepi_port::events::RuntimeEvent;
-use chepi_runtime::{AuditSink, DecisionSource, EventSink, QuestionSink, RuntimeDeps, StrandsRuntime};
+use chepi_runtime::{
+    AuditSink, DecisionSource, EventSink, QuestionSink, RuntimeDeps, SessionPersistence,
+    StrandsRuntime,
+};
 use chepi_store::repos::{AuditRecord, MessageOrigin, MessageRecord, MessageRole, RunRecord, UsageEntry};use serde_json::json;
 
 use crate::error::ApiError;
@@ -257,6 +260,7 @@ async fn run(
                 work: Some(work.clone()),
                 tool: question.tool.clone(),
                 prompt: question.prompt.clone(),
+                input: question.input.clone(),
                 decision: None,
             };
             if let Err(error) = state.store.insert_question(&question, now) {
@@ -291,6 +295,8 @@ async fn run(
                         "bot_id": bot.as_str(),
                         "kind": question.tool,
                         "title": question.prompt,
+                        // The serialized tool input the card renders (§9).
+                        "command": question.input,
                     }
                 }),
             );
@@ -330,6 +336,16 @@ async fn run(
         decisions,
         now_secs: Arc::clone(&state.clock),
         model: Arc::clone(&state.models),
+        // A chat shares the bot's persistent session (§5, its mind); a
+        // routine's work runs in its own session (the work's id) so it
+        // never pollutes the conversation.
+        session: Some(SessionPersistence {
+            id: match &chat {
+                Some(chat) => chat.id.as_str().to_string(),
+                None => work.id.as_str().to_string(),
+            },
+            storage: Arc::clone(&state.storage),
+        }),
     };
     let runtime = StrandsRuntime::new(bot.clone(), deps);
     let outcome = match runtime.execute(&work, &content).await {
@@ -528,6 +544,19 @@ pub fn answer_question(
     state
         .store
         .answer_question(&chepi_core::ids::QuestionId::new(question_id), decision, now)?;
+    // "Always allow for this bot" maps to HITL trust (design §6): the bot
+    // now trusts that tool — its binding policy becomes `auto`, persisted
+    // so later runs (and bot settings) see it. AllowOnce and Deny leave
+    // the policy untouched.
+    if decision == Decision::AllowAlways {
+        if let Err(error) = persist_tool_trust(&state, &record.question.bot, &record.question.tool) {
+            // Best-effort: the loop still resumes on the decision.
+            eprintln!(
+                "chepi-daemon: could not persist the tool trust for bot {}: {error}",
+                record.question.bot.as_str()
+            );
+        }
+    }
     state.hub.send(
         "question.answered",
         json!({
@@ -551,6 +580,27 @@ fn decision_str(decision: Decision) -> &'static str {
         Decision::AllowAlways => "always",
         Decision::Deny => "deny",
     }
+}
+
+/// "Always allow for this bot": the question's tool becomes `auto` on the
+/// bot's binding and the bot is persisted. A missing bot (deleted since)
+/// or a tool with no binding changes nothing.
+fn persist_tool_trust(
+    state: &Arc<DaemonState>,
+    bot_id: &BotId,
+    tool: &str,
+) -> Result<(), chepi_store::StoreError> {
+    let mut bot = match state.store.get_bot(bot_id)? {
+        Some(bot) => bot,
+        None => return Ok(()),
+    };
+    for binding in &mut bot.tools {
+        if binding.tool == tool && binding.policy != chepi_core::domain::PermissionPolicy::Auto {
+            binding.policy = chepi_core::domain::PermissionPolicy::Auto;
+            return state.store.put_bot(&bot, (state.clock)());
+        }
+    }
+    Ok(())
 }
 
 /// The bot's chat session: one persistent conversation per bot, created

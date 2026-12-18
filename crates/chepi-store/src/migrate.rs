@@ -26,6 +26,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "runs_origin_model",
         sql: include_str!("migrations/0002_runs_origin_model.sql"),
     },
+    Migration {
+        version: 3,
+        name: "session_kv",
+        sql: include_str!("migrations/0003_session_kv.sql"),
+    },
+    Migration {
+        version: 4,
+        name: "question_input",
+        sql: include_str!("migrations/0004_question_input.sql"),
+    },
 ];
 
 /// The highest applied version, or 0 on a fresh database.

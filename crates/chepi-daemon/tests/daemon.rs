@@ -613,6 +613,286 @@ fn exec_turn(id: &str) -> MockTurn {
     ))])
 }
 
+// ── Conversation memory (v1.5 S3, design §6 session.rs) ────
+
+/// A chat remembers its previous turns: the second turn's model call
+/// carries the first exchange, restored from the session snapshot the
+/// daemon persisted in the store.
+#[tokio::test]
+async fn a_second_chat_remembers_the_first_exchange() {
+    // Clones share the script and the recorded requests.
+    let model = MockModel::new().with_turn("hello from the fake model");
+    let h = Harness::new(seam(model.clone()));
+    let bot_id = create_bot(&h, "Engineer", json!([])).await;
+
+    let (status, _) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{bot_id}/chat"),
+        Some(json!({"content": "first message"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{bot_id}/chat"),
+        Some(json!({"content": "second message"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let requests = model.requests();
+    assert!(requests.len() >= 2, "{} calls", requests.len());
+    // First call: the fresh conversation is just the user turn.
+    let first: Vec<String> = requests[0].messages.iter().map(|m| m.text()).collect();
+    assert_eq!(first, vec!["first message".to_string()]);
+    // Second call: the first exchange was restored from the session.
+    let second: Vec<String> = requests[1].messages.iter().map(|m| m.text()).collect();
+    assert_eq!(
+        second,
+        vec![
+            "first message".to_string(),
+            "hello from the fake model".to_string(),
+            "second message".to_string(),
+        ]
+    );
+    // And the snapshot really lives in the store, under the chat's session.
+    let keys = h.state.store.kv_list("").unwrap();
+    assert!(
+        keys.iter().any(|key| key.contains("chat-engineer")),
+        "session keys: {keys:?}"
+    );
+}
+
+/// A routine work gets its own session (the work's), not the chat's: both
+/// sessions persist in the store, under distinct session ids.
+#[tokio::test]
+async fn a_routine_work_runs_in_its_own_session() {
+    let h = Harness::new(simple_model());
+    let bot_id = create_bot(&h, "Engineer", json!([])).await;
+    let (status, _) = create_routine(&h, &bot_id, "Morning briefing", 60, Value::Null).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 1);
+    wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
+
+    // The work's session exists and is not the chat session.
+    let work_id = h.state.store.list_works(None).unwrap()[0].id.as_str().to_string();
+    let keys = h.state.store.kv_list("").unwrap();
+    assert!(
+        keys.iter().any(|key| key.contains(&work_id)),
+        "the work has its own session keys: {keys:?}"
+    );
+    assert!(
+        keys.iter().all(|key| !key.contains("chat-engineer")),
+        "the routine must not pollute the chat session: {keys:?}"
+    );
+
+    // A chat afterwards uses the chat session, distinct from the work's.
+    let (status, _) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{bot_id}/chat"),
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let keys = h.state.store.kv_list("").unwrap();
+    assert!(keys.iter().any(|key| key.contains("chat-engineer")), "{keys:?}");
+}
+
+// ── "Always allow for this bot" persists trust (v1.5 S2) ───
+
+/// Answering a question with `always` makes the bot trust that tool: the
+/// binding's policy becomes `auto` in the store, while the paused loop
+/// still proceeds.
+#[tokio::test]
+async fn answering_always_persists_the_tool_policy_auto() {
+    let h = Harness::new(seam(MockModel::from_turns([
+        exec_turn("t-1"),
+        MockTurn::text("done"),
+    ])));
+    let bot_id = create_bot(&h, "Runner", json!([{"tool": "exec", "policy": "ask"}])).await;
+
+    let chat_app = h.app.clone();
+    let chat_bot_id = bot_id.clone();
+    let chat = tokio::spawn(async move {
+        send_json(
+            &chat_app,
+            "POST",
+            &format!("/api/bots/{chat_bot_id}/chat"),
+            Some(json!({"content": "run it"})),
+        )
+        .await
+    });
+    let question_id = wait_for_open_question(&h).await;
+
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/questions/{question_id}/answer"),
+        Some(json!({"decision": "always"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The paused loop still resumed and finished.
+    let (chat_status, chat_body) = chat.await.unwrap();
+    assert_eq!(chat_status, StatusCode::OK, "{chat_body}");
+    assert_eq!(chat_body["message"]["content"], "done");
+    assert_eq!(h.computer.commands().len(), 1);
+
+    // The bot now trusts the tool: the binding policy is auto.
+    let bot = h.state.store.get_bot(&BotId::new(&bot_id)).unwrap().unwrap();
+    assert_eq!(
+        bot.tools.iter().find(|b| b.tool == "exec").unwrap().policy,
+        chepi_core::domain::PermissionPolicy::Auto,
+        "{bot:?}"
+    );
+}
+
+/// `allow_once` answers the question without touching the bot's policy.
+#[tokio::test]
+async fn answering_allow_once_leaves_the_policy_untouched() {
+    let h = Harness::new(seam(MockModel::from_turns([
+        exec_turn("t-1"),
+        MockTurn::text("done"),
+    ])));
+    let bot_id = create_bot(&h, "Runner", json!([{"tool": "exec", "policy": "ask"}])).await;
+
+    let chat_app = h.app.clone();
+    let chat_bot_id = bot_id.clone();
+    let chat = tokio::spawn(async move {
+        send_json(
+            &chat_app,
+            "POST",
+            &format!("/api/bots/{chat_bot_id}/chat"),
+            Some(json!({"content": "run it"})),
+        )
+        .await
+    });
+    let question_id = wait_for_open_question(&h).await;
+
+    let (status, _) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/questions/{question_id}/answer"),
+        Some(json!({"decision": "allow_once"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (chat_status, chat_body) = chat.await.unwrap();
+    assert_eq!(chat_status, StatusCode::OK, "{chat_body}");
+
+    // The policy is still ask.
+    let bot = h.state.store.get_bot(&BotId::new(&bot_id)).unwrap().unwrap();
+    assert_eq!(
+        bot.tools.iter().find(|b| b.tool == "exec").unwrap().policy,
+        chepi_core::domain::PermissionPolicy::Ask,
+        "{bot:?}"
+    );
+}
+
+/// Waits for the run to pause on its open question and returns its id.
+async fn wait_for_open_question(h: &Harness) -> String {
+    for _ in 0..5000 {
+        if let Some(record) = h.state.store.list_open_questions(None).unwrap().first() {
+            return record.question.id.as_str().to_string();
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("the loop never asked");
+}
+
+/// Open questions survive a reload: `GET /api/state` carries them with the
+/// tool input, shaped like the `question.created` payload, so the SPA
+/// re-renders the paused card (v1.5 S1).
+#[tokio::test]
+async fn the_state_api_carries_open_questions_with_their_input() {
+    let h = Harness::new(seam(MockModel::from_turns([
+        exec_turn("t-1"),
+        MockTurn::text("done"),
+    ])));
+    let bot_id = create_bot(&h, "Runner", json!([{"tool": "exec", "policy": "ask"}])).await;
+
+    // The reader connects before the run starts so it sees question.created.
+    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
+        let flag = Arc::clone(&stop_flag);
+        Arc::new(move |(kind, _): &(String, Value)| {
+            if kind == "bot.status" && flag.load(std::sync::atomic::Ordering::SeqCst) {
+                return true;
+            }
+            if kind == "work.finished" {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            false
+        })
+    };
+    let reader = spawn_sse_reader(h.app.clone(), stop);
+    wait_for_subscribers(&h.state.hub).await;
+
+    let chat_app = h.app.clone();
+    let chat_bot_id = bot_id.clone();
+    let chat = tokio::spawn(async move {
+        send_json(
+            &chat_app,
+            "POST",
+            &format!("/api/bots/{chat_bot_id}/chat"),
+            Some(json!({"content": "run it"})),
+        )
+        .await
+    });
+    let question_id = wait_for_open_question(&h).await;
+
+    // The state carries the open question, shaped like question.created.
+    let (_, state) = send_json(&h.app, "GET", "/api/state", None).await;
+    let questions = state["questions"].as_array().expect("questions array");
+    assert_eq!(questions.len(), 1, "{state}");
+    let question = &questions[0];
+    assert_eq!(question["id"], question_id.as_str());
+    assert_eq!(question["bot_id"], bot_id.as_str());
+    assert_eq!(question["kind"], "exec");
+    assert!(question["title"].as_str().unwrap().contains("Approve"), "{question}");
+    // The structured input the card renders.
+    assert_eq!(
+        serde_json::from_str::<Value>(question["command"].as_str().unwrap()).unwrap(),
+        json!({"command": ["echo", "hi"]}),
+        "{question}"
+    );
+
+    // The live question.created event carries the same command.
+    let (status, _) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/questions/{question_id}/answer"),
+        Some(json!({"decision": "allow_once"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (chat_status, chat_body) = chat.await.unwrap();
+    assert_eq!(chat_status, StatusCode::OK, "{chat_body}");
+    let events = reader.await.unwrap();
+    let created = &events
+        .iter()
+        .find(|(k, _)| k == "question.created")
+        .expect("question.created on the wire")
+        .1;
+    assert_eq!(created["question"]["id"], question_id.as_str(), "{created}");
+    assert_eq!(created["question"]["kind"], "exec");
+    assert!(created["question"]["title"].as_str().unwrap().contains("Approve"));
+    assert_eq!(
+        serde_json::from_str::<Value>(created["question"]["command"].as_str().unwrap()).unwrap(),
+        json!({"command": ["echo", "hi"]}),
+        "{created}"
+    );
+
+    // Answered: the state's question list is empty again.
+    wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
+    let (_, state) = send_json(&h.app, "GET", "/api/state", None).await;
+    assert_eq!(state["questions"].as_array().unwrap().len(), 0, "{state}");
+}
+
 #[tokio::test]
 async fn a_permission_question_pauses_the_loop_until_answered() {
     let h = Harness::new(seam(MockModel::from_turns([
