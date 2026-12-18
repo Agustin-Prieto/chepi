@@ -81,3 +81,15 @@ message to a peer through the bus guards already living in
   (depth from RunOrigin), BusAck::delivered ignored, FK to bots without
   ON DELETE if a delete path exists, `_ => None` weakened the origin
   match.
+- L6 (evidence): independent verifier (gentle-ai-verify mxtbuhvg-j-09m6)
+  PASS 6/6: peer boundary (caterva membership; disabled/brainless/busy
+  denied; no-caterva has no peers), guards (four measurements match stored
+  data, Limits::default 3/40/10/30, denials name the limit, boundary
+  tests pin just-under vs at-limit), loop safety (detached fire, depth+1
+  through RunOrigin::Bot, root depth 1, pair/turn/hour caps bound
+  ping-pong), storage (additive idempotent migration 0005, row only after
+  guards pass, no row and no work on denials, hour window inclusive
+  [hour_start, now] both pair directions), runtime tool (registered only
+  from a binding, missing sink refuses, ask policy raises a Question
+  first), suite 155 passed + 2 ignored, 0 warnings. One advisory:
+  self-messaging passes is_peer and is defused only by the busy guard.
