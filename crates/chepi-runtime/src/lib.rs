@@ -11,7 +11,8 @@
 //!   `chepi_core::domain::AuditEntry` through an injected sink.
 //! - `stream`: strands `AgentStreamEvent` → `chepi_port::RuntimeEvent`.
 //! - `session`: the session seam — a strands `Storage` over an in-memory
-//!   map, with a `SessionManager` helper (chepi-store lands in step 6+).
+//!   map (the test backend; the daemon runs a chepi-store-backed one), with
+//!   a `SessionManager` helper and the compaction-capable agent builder.
 //!
 //! This crate deliberately does **not** implement `chepi_port::AgentRuntime`:
 //! that port is sync, while this loop is async (it polls a stream and
@@ -31,7 +32,7 @@ use std::sync::Arc;
 
 use chepi_core::domain::{Bot, Decision, Question};
 
-pub use engine::{build_agent, RuntimeDeps, StrandsRuntime};
+pub use engine::{build_agent, RuntimeDeps, SessionPersistence, StrandsRuntime};
 
 /// Where progress events go (a `Vec` in tests, a channel in the daemon).
 pub type EventSink = Arc<dyn Fn(chepi_port::events::RuntimeEvent) + Send + Sync>;

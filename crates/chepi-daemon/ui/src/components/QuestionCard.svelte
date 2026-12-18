@@ -2,7 +2,8 @@
 	import { store } from '../lib/store.svelte';
 	import type { Question } from '../lib/types';
 
-	let { question, botName }: { question: Question; botName: string } = $props();
+	let { question, botName, trusted = false }: { question: Question; botName: string; trusted?: boolean } =
+		$props();
 
 	let pending = $state(false);
 
@@ -24,10 +25,14 @@
 			<p class="ctx">The loop is paused until you decide.</p>
 		{/if}
 		{#if question.command}<div class="cmd">{question.command}</div>{/if}
-		<div class="ask-actions">
-			<button class="btn primary" type="button" disabled={pending} onclick={() => void answer('allow_once')}>Allow once</button>
-			<button class="btn" type="button" disabled={pending} onclick={() => void answer('always')}>Always allow for {botName}</button>
-			<button class="btn ghost" type="button" disabled={pending} onclick={() => void answer('deny')}>Deny</button>
-		</div>
+		{#if trusted}
+			<p class="ctx" role="status">{botName} will always allow {question.kind ?? 'this tool'} from now on.</p>
+		{:else}
+			<div class="ask-actions">
+				<button class="btn primary" type="button" disabled={pending} onclick={() => void answer('allow_once')}>Allow once</button>
+				<button class="btn" type="button" disabled={pending} onclick={() => void answer('always')}>Always allow for {botName}</button>
+				<button class="btn ghost" type="button" disabled={pending} onclick={() => void answer('deny')}>Deny</button>
+			</div>
+		{/if}
 	</div>
 </article>

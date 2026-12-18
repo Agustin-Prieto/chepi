@@ -68,6 +68,8 @@ export interface UsageToday extends UsageBucket {
 export interface AppState {
 	bots: Bot[];
 	catervas: Caterva[];
+	/** Open permission questions (`GET /api/state`, S1); absent until the daemon sends them. */
+	questions?: Question[];
 	running_works: RunningWork[];
 	usage_today: UsageToday;
 }
@@ -180,7 +182,7 @@ export interface ConnectionTestResult {
 export type Entry =
 	| { key: string; kind: 'message'; id: string; role: 'user' | 'assistant'; content: string; at?: string; streaming?: boolean }
 	| { key: string; kind: 'tool'; id: string; name: string; arg?: string; status: ToolStatus; result?: string; ms?: number }
-	| { key: string; kind: 'question'; id: string; question: Question }
+	| { key: string; kind: 'question'; id: string; question: Question; /** true right after an "always" answer, while the trust note shows */ trusted?: boolean }
 	| { key: string; kind: 'work'; id: string; work: WorkResult };
 
 export type SSEEvent = { type: string } & Record<string, unknown>;

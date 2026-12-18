@@ -211,6 +211,10 @@ pub struct Question {
     /// The tool the question asks about.
     pub tool: String,
     pub prompt: String,
+    /// The tool call's serialized input (the `Input:` line of the prompt),
+    /// so permission cards can render the command (§9). `None` when the
+    /// gate had no structured input.
+    pub input: Option<String>,
     pub decision: Option<Decision>,
 }
 

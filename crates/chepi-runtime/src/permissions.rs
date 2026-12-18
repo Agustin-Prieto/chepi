@@ -1,7 +1,8 @@
 //! chepi per-tool permission policies (`auto|ask|deny`) → a strands
 //! intervention handler (design §6 permissions.rs). `auto` runs, `deny`
-//! blocks with a reason the model sees, `ask` enqueues a chepi Question and
-//! suspends until the human's Decision arrives on the answer channel.
+//! blocks with a reason the model sees, `ask` enqueues a chepi Question —
+//! carrying the tool's serialized input — and suspends until the human's
+//! Decision arrives on the answer channel.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,6 +69,7 @@ impl PermissionGate {
             work: self.work.clone(),
             tool: tool.to_string(),
             prompt: prompt.clone(),
+            input: Some(input.clone()),
             decision: None,
         });
         (self.events)(RuntimeEvent::QuestionCreated {

@@ -243,6 +243,21 @@ pub fn run_json(listing: &RunListing) -> Value {
     })
 }
 
+/// The open permission question wire shape (§9, v1.5 S1): the SPA
+/// re-renders the paused card from it after a reload — shaped like the
+/// `question` object of `question.created`. `command` is the tool call's
+/// serialized input, `null` when the ask carried none.
+pub fn question_json(record: &chepi_store::repos::QuestionRecord) -> Value {
+    let question = &record.question;
+    json!({
+        "id": question.id.as_str(),
+        "bot_id": question.bot.as_str(),
+        "kind": question.tool,
+        "title": question.prompt,
+        "command": question.input,
+    })
+}
+
 /// The routine wire shape (step 5): the SPA parses these keys defensively.
 /// `last_run` is unix seconds, `null` when the routine never ran.
 pub fn routine_json(routine: &chepi_core::routine::Routine) -> Value {

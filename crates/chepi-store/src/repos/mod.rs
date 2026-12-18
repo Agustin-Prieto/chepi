@@ -13,6 +13,7 @@ pub mod messages;
 pub mod questions;
 pub mod runs;
 pub mod routines;
+pub mod sessions;
 pub mod usage;
 pub mod works;
 

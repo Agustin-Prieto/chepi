@@ -50,6 +50,9 @@ pub struct PendingDecision {
 /// The shared daemon state.
 pub struct DaemonState {
     pub store: Arc<Store>,
+    /// The session snapshots' backend (v1.5 §6): a strands `Storage` over
+    /// the store, so conversations survive restarts.
+    pub storage: Arc<dyn strands::storage::Storage>,
     pub token: String,
     pub hub: Hub,
     /// Where provider credentials come from (design §8).
@@ -168,16 +171,19 @@ impl DaemonStateBuilder {
                 FileKeySource::new(self.store.config().state_dir.join("keys")),
             )) as Arc<dyn KeySource>
         });
+        let clock = self.clock.unwrap_or_else(default_clock);
+        let store = self.store;
         DaemonState {
-            models: self.models.unwrap_or_else(|| production_models(Arc::clone(&self.store), Arc::clone(&keys))),
+            models: self.models.unwrap_or_else(|| production_models(Arc::clone(&store), Arc::clone(&keys))),
             computers: self
                 .computers
                 .unwrap_or_else(production_computers),
             connection_test: self
                 .connection_test
-                .unwrap_or_else(|| production_connection_test(Arc::clone(&self.store), Arc::clone(&keys))),
-            clock: self.clock.unwrap_or_else(default_clock),
-            store: self.store,
+                .unwrap_or_else(|| production_connection_test(Arc::clone(&store), Arc::clone(&keys))),
+            clock: Arc::clone(&clock),
+            store: Arc::clone(&store),
+            storage: Arc::new(crate::storage::StoreStorage::new(store, clock)),
             token: self.token,
             hub: Hub::new(),
             keys,

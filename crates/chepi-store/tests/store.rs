@@ -97,14 +97,14 @@ fn column_names(db: &PathBuf, table: &str) -> Vec<String> {
 fn migrations_are_idempotent_and_open_twice_is_a_no_op() {
     let scratch = Scratch::new();
     let store = open(&scratch);
-    assert_eq!(store.schema_version().unwrap(), 2);
+    assert_eq!(store.schema_version().unwrap(), 4);
     store.put_bot(&engineer_bot("b1"), 1).unwrap();
     drop(store);
 
     // Reopening the same database re-runs the migrations harmlessly and
     // keeps the data.
     let store = open(&scratch);
-    assert_eq!(store.schema_version().unwrap(), 2);
+    assert_eq!(store.schema_version().unwrap(), 4);
     assert!(store.get_bot(&BotId::new("b1")).unwrap().is_some());
 
     // Exactly the shipped migrations were applied, exactly once.
@@ -112,11 +112,11 @@ fn migrations_are_idempotent_and_open_twice_is_a_no_op() {
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(count, 2);
+    assert_eq!(count, 4);
     let version: i64 = conn
         .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 4);
 }
 
 #[test]
@@ -555,7 +555,93 @@ fn a_transcript_id_never_leaves_the_works_dir() {
     }
 }
 
-// --- Questions -------------------------------------------------------------
+// --- Questions ------------------------------------------------------------
+
+/// A question keeps its structured tool input: what the permission card
+/// renders (§9) and what the state API echoes back. Old rows (or gates
+/// without input) read back as `None`.
+#[test]
+fn a_question_keeps_its_structured_input_and_opens_without_one() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    let bot = engineer_bot("b1");
+    store.put_bot(&bot, 1).unwrap();
+    let question = chepi_core::domain::Question {
+        id: QuestionId::new("q-input"),
+        bot: bot.id.clone(),
+        work: None,
+        tool: "exec".to_string(),
+        prompt: "Approve \"exec\"?".to_string(),
+        input: Some("{\"command\":[\"echo\",\"hi\"]}".to_string()),
+        decision: None,
+    };
+    store.insert_question(&question, 3).unwrap();
+    let open = store
+        .get_question(&QuestionId::new("q-input"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        open.question.input.as_deref(),
+        Some("{\"command\":[\"echo\",\"hi\"]}")
+    );
+    assert!(store.list_open_questions(Some(&bot.id)).unwrap().len() == 1);
+
+    // A question without structured input round-trips as None.
+    let bare = chepi_core::domain::Question {
+        id: QuestionId::new("q-bare"),
+        bot: bot.id.clone(),
+        work: None,
+        tool: "fs_read".to_string(),
+        prompt: "Approve \"fs_read\"?".to_string(),
+        input: None,
+        decision: None,
+    };
+    store.insert_question(&bare, 4).unwrap();
+    let open = store
+        .get_question(&QuestionId::new("q-bare"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(open.question.input, None);
+}
+
+// --- Session kv (the strands Storage backend, v1.5 §6 session.rs) ---------
+
+/// The session key-value table round-trips bytes, overwrites, deletes and
+/// lists in ascending key order under a prefix — the shape the strands
+/// `Storage` trait needs.
+#[test]
+fn the_session_kv_round_trips_bytes_and_lists_sorted() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+
+    store.kv_put("session/a/latest", b"one", 5).unwrap();
+    store.kv_put("session/b/latest", b"two", 6).unwrap();
+    store.kv_put("other", b"x", 7).unwrap();
+    assert_eq!(
+        store.kv_get("session/a/latest").unwrap(),
+        Some(b"one".to_vec())
+    );
+    assert_eq!(store.kv_get("missing").unwrap(), None);
+
+    // Overwrite keeps one row and advances updated_at.
+    store.kv_put("session/a/latest", b"one-v2", 9).unwrap();
+    assert_eq!(
+        store.kv_get("session/a/latest").unwrap(),
+        Some(b"one-v2".to_vec())
+    );
+    // Delete removes the row; deleting a missing key is a no-op.
+    store.kv_delete("session/a/latest").unwrap();
+    assert_eq!(store.kv_get("session/a/latest").unwrap(), None);
+    store.kv_delete("session/a/latest").unwrap();
+
+    // The list is ascending under its prefix, prefix-excluded.
+    store.kv_put("session/a/latest", b"one-v3", 10).unwrap();
+    assert_eq!(
+        store.kv_list("session/").unwrap(),
+        vec!["session/a/latest".to_string(), "session/b/latest".to_string()]
+    );
+    assert_eq!(store.kv_list("nothing/").unwrap(), Vec::<String>::new());
+}
 
 #[test]
 fn a_question_goes_from_open_to_answered() {
@@ -575,6 +661,7 @@ fn a_question_goes_from_open_to_answered() {
         work: Some(WorkId::new("w1")),
         tool: "exec".to_string(),
         prompt: "Approve \"exec\"?".to_string(),
+        input: Some("{\"command\":[\"echo\",\"hi\"]}".to_string()),
         decision: None,
     };
     store.insert_question(&question, 3).unwrap();

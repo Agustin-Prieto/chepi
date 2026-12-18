@@ -1,7 +1,7 @@
 //! The session seam (design §6 session.rs): a chepi `Storage`
-//! implementation of the strands storage trait over an in-memory map.
-//! chepi-store (SQLite) lands in step 6+; the seam is proven now by driving
-//! a conversation across two agents over the same session.
+//! implementation of the strands storage trait over an in-memory map (the
+//! test backend; the daemon runs a chepi-store-backed one) plus the
+//! `SessionManager` helper the agent builder attaches.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use strands::context_manager::ContextManagerStrategy;
 use strands::{Agent, ToolSource};
 
 use chepi_core::domain::{Bot, RuntimeKind, Work};
@@ -17,6 +18,18 @@ use crate::audit;
 use crate::permissions::PermissionGate;
 use crate::tools::ComputerTools;
 use crate::{AuditSink, Clock, DecisionSource, EventSink, ModelSeam, QuestionSink};
+
+/// How a run's conversation persists (design §6 session.rs): a session id
+/// over a storage backend, restored by the next run with the same id. The
+/// daemon passes the chat's id (`chat-<bot>`) or a work's own id over a
+/// chepi-store-backed storage; tests inject a [`crate::session::MapStorage`].
+#[derive(Clone)]
+pub struct SessionPersistence {
+    /// The session id the conversation is saved under (`^[a-z0-9_-]+$`).
+    pub id: String,
+    /// Where the conversation snapshots live.
+    pub storage: Arc<dyn strands::storage::Storage>,
+}
 
 /// Everything the bindings need besides the bot itself. The sinks are plain
 /// callbacks: tests collect into `Vec`s, the daemon forwards into channels.
@@ -36,6 +49,9 @@ pub struct RuntimeDeps {
     pub now_secs: Clock,
     /// The model seam: the bot's brain as a strands Model.
     pub model: ModelSeam,
+    /// When set, the run's conversation persists and resumes under the
+    /// session id; unset, every run starts fresh.
+    pub session: Option<SessionPersistence>,
 }
 
 impl RuntimeDeps {
@@ -55,6 +71,7 @@ impl RuntimeDeps {
                     .unwrap_or(0)
             }),
             model,
+            session: None,
         }
     }
 }
@@ -89,14 +106,27 @@ pub fn build_agent(bot: &Bot, deps: &RuntimeDeps, work: &Work) -> strands::Resul
         deps.events.clone(),
         deps.decisions.clone(),
     );
-    let mut agent = Agent::builder()
+    // Context compaction (design §6: conversation/context managers map to
+    // compaction): the Auto preset truncates oversized tool results and
+    // summarizes near the context window instead of overflowing.
+    let builder = Agent::builder()
         .model(model)
         .system_prompt(system_prompt(bot))
         .name(&bot.name)
         .printer(false)
         .tools(enabled_tools(bot, &deps.computer))
         .intervention(gate)
-        .build()?;
+        .context_manager(ContextManagerStrategy::Auto);
+    let mut agent = match &deps.session {
+        Some(session) => {
+            let manager = crate::session::session_manager(Arc::clone(&session.storage), &session.id)?;
+            builder
+                .session_manager(manager)
+                .storage(Arc::clone(&session.storage))
+                .build()?
+        }
+        None => builder.build()?,
+    };
     audit::install(&mut agent, bot, deps.now_secs.clone(), deps.audit.clone());
     Ok(agent)
 }
@@ -175,7 +205,7 @@ mod tests {
     use std::sync::Arc;
 
     use strands::models::Model;
-    use strands::testing::MockModel;
+    use strands::testing::{MockModel, MockTurn};
 
     use chepi_core::domain::{PermissionPolicy, ToolBinding};
     use chepi_core::ids::{BotId, ConnectionId, WorkId};
@@ -294,5 +324,122 @@ mod tests {
         );
         let result = runtime.execute(&work(), "hello").await.unwrap();
         assert_eq!(result, "the answer");
+    }
+
+    // ── Session + context managers (v1.5, design §6 session.rs) ──
+
+    use crate::session::MapStorage;
+    use strands::storage::Storage;
+
+    fn session_deps(
+        computer: Arc<dyn Computer>,
+        model: MockModel,
+        session_id: &str,
+        storage: Arc<dyn Storage>,
+    ) -> RuntimeDeps {
+        let mut deps = deps(computer, model);
+        deps.session = Some(super::SessionPersistence {
+            id: session_id.to_string(),
+            storage,
+        });
+        deps
+    }
+
+    #[tokio::test]
+    async fn the_agent_attaches_the_session_manager_the_deps_carry() {
+        let storage: Arc<dyn Storage> = Arc::new(MapStorage::new());
+        let agent = build_agent(
+            &bot(&[]),
+            &session_deps(Arc::new(FakeComputer::new()), MockModel::new(), "chat-b1", storage),
+            &work(),
+        )
+        .unwrap();
+        // The session persists: the manager carries the run's session id.
+        let manager = agent.session_manager().expect("session manager attached");
+        assert_eq!(manager.session_id(), "chat-b1");
+
+        // Without a session the run is still a fresh conversation.
+        let sessionless = build_agent(
+            &bot(&[]),
+            &deps(Arc::new(FakeComputer::new()), MockModel::new()),
+            &work(),
+        )
+        .unwrap();
+        assert!(sessionless.session_manager().is_none());
+    }
+
+    /// The Auto context manager truncates oversized tool results instead of
+    /// dropping or overflowing: the second model call sees a preview with
+    /// an archive reference, not the full 2,400-token output. The Auto
+    /// preset's summarization needs a model call; its truncation half is
+    /// deterministic and is what this pins (verified against strands 0.1.0:
+    /// tool results over 1,500 tokens truncated to a 750-token preview).
+    #[tokio::test]
+    async fn an_oversized_tool_result_is_truncated_not_dropped() {
+        let mut computer = FakeComputer::new();
+        let head = "HEAD-SENTINEL ".to_string() + &"a".repeat(9_000) + "\n";
+        let file = head + "TAIL-SENTINEL-kept-in-preview-but-not-verified\n";
+        computer.seed_file("big.md", file.clone());
+        let model = MockModel::from_turns([
+            MockTurn::content([strands::types::ContentBlock::ToolUse(
+                strands::types::ToolUseBlock::new("fs_read", "t-1", serde_json::json!({"path": "big.md"})),
+            )]),
+            MockTurn::text("done"),
+        ]);
+        let mut deps = deps(Arc::new(computer), model.clone());
+        deps.session = None;
+        let mut agent = build_agent(&bot(&[("fs_read", PermissionPolicy::Auto)]), &deps, &work()).unwrap();
+        agent.invoke("read the big file").await.unwrap();
+
+        let request = &model.requests()[1];
+        let last = request.messages.last().unwrap();
+        let text = last
+            .content
+            .iter()
+            .find_map(|block| match block {
+                strands::types::ContentBlock::ToolResult(result) => match &result.content[0] {
+                    strands::types::ToolResultContent::Text(text) => Some(text.text.clone()),
+                    other => panic!("unexpected content: {other:?}"),
+                },
+                _ => None,
+            })
+            .unwrap();
+        // Compacted, not dropped: the preview keeps the head, names the
+        // elision, and references the archive — far short of the file.
+        assert!(text.contains("HEAD-SENTINEL"), "{text}");
+        assert!(text.contains("chars elided"), "{text}");
+        assert!(text.contains("[ref:"), "{text}");
+        assert!(text.len() < file.len(), "{} < {}", text.len(), file.len());
+        agent.shutdown().await.unwrap();
+    }
+
+    /// A chat session persists across two runs of the runtime: the second
+    /// run's model call carries the first exchange (the conversation
+    /// resumes instead of starting fresh).
+    #[tokio::test]
+    async fn a_session_restores_the_previous_conversation_across_runs() {
+        let storage: Arc<dyn Storage> = Arc::new(MapStorage::new());
+        let model = MockModel::new().with_turn("reply");
+        let first = StrandsRuntime::new(
+            bot(&[]),
+            session_deps(Arc::new(FakeComputer::new()), model.clone(), "chat-b1", Arc::clone(&storage)),
+        );
+        first.execute(&work(), "hello").await.unwrap();
+        let second = StrandsRuntime::new(
+            bot(&[]),
+            session_deps(Arc::new(FakeComputer::new()), model.clone(), "chat-b1", storage),
+        );
+        second.execute(&work(), "more").await.unwrap();
+
+        let request = &model.requests()[1];
+        let texts: Vec<String> = request
+            .messages
+            .iter()
+            .map(|message| message.text())
+            .collect();
+        assert_eq!(
+            texts,
+            vec!["hello".to_string(), "reply".to_string(), "more".to_string()]
+        );
     }
 }

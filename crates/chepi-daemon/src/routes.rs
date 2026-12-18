@@ -64,6 +64,12 @@ async fn get_state(State(state): State<Arc<DaemonState>>) -> Result<Response, Ap
     let totals = state.store.usage_totals(None, Some(from), Some(to))?;
     let entries = state.store.list_usage(None, Some(from), Some(to))?;
     let run_counts = state.store.run_counts(None, Some(from), Some(to))?;
+    let questions: Vec<Value> = state
+        .store
+        .list_open_questions(None)?
+        .iter()
+        .map(dto::question_json)
+        .collect();
 
     let membership = dto::caterva_membership(&catervas);
     let bots_json: Vec<Value> = bots
@@ -93,6 +99,7 @@ async fn get_state(State(state): State<Arc<DaemonState>>) -> Result<Response, Ap
             "bots": bots_json,
             "catervas": catervas_json,
             "running_works": running_json,
+            "questions": questions,
             "usage_today": dto::usage_today_json(&totals, &entries, &run_counts, true),
         })),
     )
