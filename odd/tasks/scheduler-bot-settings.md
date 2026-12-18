@@ -79,3 +79,20 @@ scheduler that fires due routines unattended, and the on/off toggles.
   last_run = 1797562845, work w-1797562845-1 done, transcript written
   with a real Nan (glm5.3-flash) reply. SPA served with the step-5
   build (index-BtHUgVob.js: bot settings + Routines tab).
+- L6 (evidence): native review of the step-5 candidate (lineage
+  review-3e1e890a83696d50, escalated item 2, lenses risk/resilience/
+  readability/reliability): APPROVED and acknowledged (authority
+  burned). No CRITICAL/BLOCKER; 15 advisories recorded as follow-ups:
+  every_secs has no server-side minimum-frequency guard (every_secs=1
+  fires every tick — runaway paid cost; consider a floor, e.g. 60s);
+  scheduler patch lost-update race (last_run write clobbers a
+  concurrent PATCH toggle); fire-then-record last_run (crash/failed
+  write re-fires the routine); start_work_run errors swallowed with no
+  log; MissedTickBehavior::Burst on the tick interval (prefer Skip);
+  routine id r-<secs>-<n> collision across restart in the same second;
+  SPA: routines refetch loop while settings/sidebar mounted (loading
+  flag read inside the effect), global routinesLoading starves a
+  second bot, addRoutine no in-flight guard + double fetch, workdir
+  only dirty inside computerDirty, persona/tools not echoed by
+  bot_json (form reseeds blank), WorkCard routine badge can never show
+  the HH:MM time (work.finished carries no `at`).
