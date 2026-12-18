@@ -26,9 +26,10 @@ use chepi_daemon::routes::router;
 use chepi_daemon::state::{ConnectionTestOutcome, DaemonState};
 use chepi_daemon::ModelSeam;
 use chepi_core::domain::{Work, WorkStatus};
-use chepi_core::ids::{BotId, WorkId};
+use chepi_core::ids::{BotId, RoutineId, WorkId};
 use chepi_port::computer::Computer;
 use chepi_port::fakes::{FakeComputer, FakeKeySource};
+use chepi_runtime::Clock;
 use chepi_store::{Store, StoreConfig};
 
 const TOKEN: &str = "test-token";
@@ -65,6 +66,8 @@ struct Harness {
     computer: TestComputer,
     keys: Arc<FakeKeySource>,
     tested: TestedConnections,
+    /// The pinned clock: every test controls `now` deterministically.
+    now: Arc<AtomicU64>,
     _scratch: Scratch,
 }
 
@@ -76,6 +79,7 @@ impl Harness {
     /// A harness whose computer was built (and seeded) by the test.
     fn with_computer(models: ModelSeam, computer: TestComputer) -> Self {
         let scratch = Scratch::new();
+        let now = Arc::new(AtomicU64::new(1_000_000));
         let store = Store::open(StoreConfig {
             db_path: scratch.0.join("chepi.db"),
             state_dir: scratch.0.clone(),
@@ -86,6 +90,10 @@ impl Harness {
         let state = DaemonState::builder(Arc::new(store), TOKEN)
             .keys(Arc::clone(&keys) as Arc<dyn chepi_port::keys::KeySource>)
             .models(models)
+            .clock({
+                let now = Arc::clone(&now);
+                Arc::new(move || now.load(Ordering::SeqCst)) as Clock
+            })
             .computers({
                 let computer = Arc::clone(&computer);
                 Arc::new(move |_| Ok(Arc::clone(&computer) as Arc<dyn Computer>))
@@ -114,8 +122,14 @@ impl Harness {
             computer,
             keys,
             tested,
+            now,
             _scratch: scratch,
         }
+    }
+
+    /// Moves the fake clock forward by `secs` seconds.
+    fn advance_secs(&self, secs: u64) {
+        self.now.fetch_add(secs, Ordering::SeqCst);
     }
 }
 
@@ -832,19 +846,356 @@ async fn the_startup_sweep_fails_works_left_running_by_a_previous_daemon() {
     assert_eq!(swept, 0);
 }
 
-// ── Step-5 surface ─────────────────────────────────────────
+// ── Scheduler + routines (step 5, S1–S4) ───────────────────
 
+/// Polls until `condition` holds or a deadline passes; the spawned run
+/// tasks only make progress while the test task awaits.
+async fn wait_until(condition: impl Fn() -> bool) {
+    for _ in 0..5000 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("condition never became true");
+}
+
+async fn create_routine(
+    h: &Harness,
+    bot_id: &str,
+    label: &str,
+    every_secs: u64,
+    enabled: Value,
+) -> (StatusCode, Value) {
+    let mut body = json!({"bot_id": bot_id, "label": label, "every_secs": every_secs});
+    if !enabled.is_null() {
+        body["enabled"] = enabled;
+    }
+    send_json(&h.app, "POST", "/api/routines", Some(body)).await
+}
+
+fn routine_last_run(h: &Harness, id: &str) -> Option<u64> {
+    h.state
+        .store
+        .get_routine(&RoutineId::new(id.to_string()))
+        .unwrap()
+        .unwrap()
+        .last_run
+}
+
+/// A due routine fires: an unattended run with the routine origin on the
+/// wire, the timeline rows, the work transcript — and `last_run` advanced.
 #[tokio::test]
-async fn routines_patch_is_consistently_501() {
+async fn a_due_routine_fires_and_persists_origin_routine_rows() {
     let h = Harness::new(simple_model());
+    let bot_id = create_bot(&h, "Engineer", json!([])).await;
+
+    let (status, body) = create_routine(&h, &bot_id, "Morning briefing", 60, Value::Null).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // The routine wire shape the SPA parses defensively: every key present.
+    assert!(body["id"].is_string(), "{body}");
+    assert_eq!(body["bot_id"], bot_id.as_str());
+    assert_eq!(body["label"], "Morning briefing");
+    assert_eq!(body["enabled"], true);
+    assert_eq!(body["every_secs"], 60);
+    assert_eq!(body["last_run"], Value::Null, "{body}");
+    let routine_id = body["id"].as_str().unwrap().to_string();
+
+    let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
+        let flag = Arc::clone(&stop_flag);
+        Arc::new(move |(kind, _): &(String, Value)| {
+            if kind == "bot.status" && flag.load(std::sync::atomic::Ordering::SeqCst) {
+                return true;
+            }
+            if kind == "usage.updated" {
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            false
+        })
+    };
+    let reader = spawn_sse_reader(h.app.clone(), stop);
+    wait_for_subscribers(&h.state.hub).await;
+
+    let fired = chepi_daemon::scheduler::tick(&h.state).unwrap();
+    assert_eq!(fired, 1);
+
+    // The fire is unattended: wait for the spawned run to finish it.
+    wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
+
+    // The work row is done and carries its transcript.
+    let works = h.state.store.list_works(None).unwrap();
+    assert_eq!(works.len(), 1, "{works:?}");
+    assert_eq!(works[0].status, WorkStatus::Done);
+    let transcript = h.state.store.read_transcript(&works[0].id).unwrap();
+    assert!(!transcript.is_empty(), "transcript was written");
+
+    // Timeline rows: the label as the user instruction, the reply — both
+    // with the routine origin (design §7).
+    let messages = h.state.store.list_messages(Some(&BotId::new(&bot_id))).unwrap();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert_eq!(messages[0].origin.as_str(), "routine");
+    assert_eq!(messages[0].role.as_str(), "user");
+    assert_eq!(messages[0].text, "Morning briefing");
+    assert_eq!(messages[1].origin.as_str(), "routine");
+    assert_eq!(messages[1].role.as_str(), "assistant");
+    assert_eq!(messages[1].text, "hello from the fake model");
+
+    // last_run advanced to the tick's now.
+    assert_eq!(routine_last_run(&h, &routine_id), Some((h.state.clock)()));
+
+    // The wire saw the same event flow a chat run emits, with the routine
+    // origin on work.finished.
+    let events = reader.await.unwrap();
+    let kinds: Vec<&str> = events.iter().map(|(k, _)| k.as_str()).collect();
+    for kind in ["work.started", "message.delta", "message.done", "usage.updated"] {
+        assert!(kinds.contains(&kind), "missing {kind} in {kinds:?}");
+    }
+    let finished = &events.iter().find(|(k, _)| k == "work.finished").unwrap().1;
+    assert_eq!(finished["origin"], "routine", "{finished}");
+    assert_eq!(finished["result"]["text"], "hello from the fake model");
+}
+
+/// A disabled routine never fires; a not-yet-due one neither; toggling the
+/// routine flips due-ness end to end.
+#[tokio::test]
+async fn a_disabled_routine_and_a_not_yet_due_routine_never_fire() {
+    let h = Harness::new(simple_model());
+    let bot_id = create_bot(&h, "Engineer", json!([])).await;
+    let (status, body) = create_routine(&h, &bot_id, "Digest", 60, Value::Null).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let routine_id = body["id"].as_str().unwrap().to_string();
+
+    // Toggle off through the API: never due again.
     let (status, body) = send_json(
         &h.app,
         "PATCH",
-        "/api/routines/r-1",
+        &format!("/api/routines/{routine_id}"),
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false);
+    assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 0);
+    assert!(h.state.store.running_works().unwrap().is_empty());
+    assert_eq!(routine_last_run(&h, &routine_id), None);
+
+    // Toggling back on revives it: it never ran, so it is due now.
+    let (status, body) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/routines/{routine_id}"),
         Some(json!({"enabled": true})),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], true);
+    assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 1);
+    wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
+    let fired_at = (h.state.clock)();
+
+    // One second before the cadence elapses: not due, nothing changes.
+    h.advance_secs(59);
+    assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 0);
+    assert_eq!(routine_last_run(&h, &routine_id), Some(fired_at));
+
+    // At exactly the interval boundary it is due again and fires.
+    h.advance_secs(1);
+    assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 1);
+    wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
+    assert_eq!(routine_last_run(&h, &routine_id), Some(fired_at + 60));
+}
+
+/// A routine on a disabled bot or a brainless bot skips without changing
+/// last_run; enabling the bot makes it fire.
+#[tokio::test]
+async fn a_routine_skips_a_disabled_or_brainless_bot_without_advancing_last_run() {
+    let h = Harness::new(simple_model());
+
+    // A bot without a brain.
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        "/api/bots",
+        Some(json!({"name": "Brainless", "caterva_id": "home"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let brainless = body["bot"]["id"].as_str().unwrap().to_string();
+    let (status, body) = create_routine(&h, &brainless, "Sweep", 60, Value::Null).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let brainless_routine = body["id"].as_str().unwrap().to_string();
+
+    // A brainy bot that is disabled.
+    let engineer = create_bot(&h, "Engineer", json!([])).await;
+    let (status, _) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/bots/{engineer}"),
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = create_routine(&h, &engineer, "Digest", 60, Value::Null).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let engineer_routine = body["id"].as_str().unwrap().to_string();
+
+    assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 0);
+    assert!(h.state.store.running_works().unwrap().is_empty());
+    assert_eq!(routine_last_run(&h, &brainless_routine), None);
+    assert_eq!(routine_last_run(&h, &engineer_routine), None);
+
+    // Enabling the brainy bot makes only its routine fire.
+    let (status, _) = send_json(
+        &h.app,
+        "PATCH",
+        &format!("/api/bots/{engineer}"),
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 1);
+    wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
+    assert_eq!(routine_last_run(&h, &engineer_routine), Some((h.state.clock)()));
+    assert_eq!(routine_last_run(&h, &brainless_routine), None);
+}
+
+/// A bot already running a work is not started again by the scheduler:
+/// the tick skips the routine without advancing last_run, so it fires on
+/// a later tick.
+#[tokio::test]
+async fn the_scheduler_does_not_start_a_second_run_for_a_busy_bot() {
+    let h = Harness::new(simple_model());
+    let bot_id = create_bot(&h, "Engineer", json!([])).await;
+    let (status, body) = create_routine(&h, &bot_id, "Digest", 60, Value::Null).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let routine_id = body["id"].as_str().unwrap().to_string();
+
+    // The bot is busy (e.g. paused on a permission question).
+    let busy = Work {
+        id: WorkId::new("w-busy"),
+        bot: BotId::new(&bot_id),
+        status: WorkStatus::Running,
+    };
+    h.state.store.start_work(&busy, (h.state.clock)()).unwrap();
+
+    assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 0);
+    assert_eq!(routine_last_run(&h, &routine_id), None);
+    assert_eq!(h.state.store.running_works().unwrap().len(), 1);
+
+    // Once the work is over the routine fires on the next tick.
+    h.state
+        .store
+        .set_work_status(&busy.id, WorkStatus::Done, (h.state.clock)())
+        .unwrap();
+    assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 1);
+    wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
+    assert_eq!(routine_last_run(&h, &routine_id), Some((h.state.clock)()));
+}
+
+/// The REST surface: POST/GET/PATCH round-trip and validation.
+#[tokio::test]
+async fn routines_rest_round_trip_and_validation() {
+    let h = Harness::new(simple_model());
+    let bot_id = create_bot(&h, "Engineer", json!([])).await;
+    let other = create_bot(&h, "Second", json!([])).await;
+
+    // Unknown bot: 404. Empty label and zero cadence: 400.
+    let (status, body) = create_routine(&h, "no-such-bot", "x", 60, Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = create_routine(&h, &bot_id, "   ", 60, Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = create_routine(&h, &bot_id, "x", 0, Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // Create with the toggle off from the start.
+    let (status, body) = create_routine(&h, &bot_id, "Morning briefing", 300, json!(false)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert!(body["id"].is_string(), "{body}");
+    assert_eq!(body["bot_id"], bot_id.as_str());
+    assert_eq!(body["label"], "Morning briefing");
+    assert_eq!(body["enabled"], false);
+    assert_eq!(body["every_secs"], 300);
+    assert_eq!(body["last_run"], Value::Null);
+    let routine_id = body["id"].as_str().unwrap().to_string();
+
+    // GET lists; the bot filter narrows.
+    let (_, list) = send_json(&h.app, "GET", "/api/routines", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list[0]["id"], routine_id.as_str());
+    let (_, list) = send_json(&h.app, "GET", &format!("/api/routines?bot={other}"), None).await;
+    assert_eq!(list.as_array().unwrap().len(), 0, "{list}");
+    let (_, list) = send_json(&h.app, "GET", &format!("/api/routines?bot={bot_id}"), None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+
+    // PATCH edits label and cadence; a zero cadence is rejected and the
+    // routine is untouched.
+    let path = format!("/api/routines/{routine_id}");
+    let (status, body) = send_json(
+        &h.app,
+        "PATCH",
+        &path,
+        Some(json!({"label": "Evening digest", "every_secs": 0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = send_json(
+        &h.app,
+        "PATCH",
+        &path,
+        Some(json!({"label": "Evening digest", "every_secs": 120})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["label"], "Evening digest");
+    assert_eq!(body["every_secs"], 120);
+    assert_eq!(body["enabled"], false, "the untouched toggle stays off");
+
+    // A non-boolean enabled and a non-number cadence are 400s.
+    let (status, _) = send_json(&h.app, "PATCH", &path, Some(json!({"enabled": "yes"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send_json(&h.app, "PATCH", &path, Some(json!({"every_secs": "soon"}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Unknown routine: 404.
+    let (status, _) = send_json(
+        &h.app,
+        "PATCH",
+        "/api/routines/r-none",
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// The toggles drive the scheduler end to end through the REST surface:
+/// disable a due routine and the tick skips it; enable it and it fires.
+#[tokio::test]
+async fn toggling_enabled_flips_due_ness_through_the_rest_surface() {
+    let h = Harness::new(simple_model());
+    let bot_id = create_bot(&h, "Engineer", json!([])).await;
+    let (status, body) = create_routine(&h, &bot_id, "Digest", 60, Value::Null).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let routine_id = body["id"].as_str().unwrap().to_string();
+    let path = format!("/api/routines/{routine_id}");
+
+    // Created enabled and never run: the very first tick fires it.
+    assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 1);
+    wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
+
+    // Disabled after the run: not due, even with the cadence elapsed.
+    h.advance_secs(600);
+    let (status, body) = send_json(&h.app, "PATCH", &path, Some(json!({"enabled": false}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 0);
+    assert_eq!(routine_last_run(&h, &routine_id), Some(1_000_000));
+
+    // Enabled again: due once more (last_run is 600s behind the clock).
+    let (status, _) = send_json(&h.app, "PATCH", &path, Some(json!({"enabled": true}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 1);
+    wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
+    assert_eq!(routine_last_run(&h, &routine_id), Some(1_000_600));
 }
 
 // ── Config ─────────────────────────────────────────────────

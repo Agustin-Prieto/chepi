@@ -1,5 +1,5 @@
 import { auth } from './auth';
-import type { AppState, Connection, Decision, WorkResult } from './types';
+import type { AppState, Connection, Decision, ToolPolicy, WorkResult } from './types';
 
 export class ApiError extends Error {
 	constructor(
@@ -41,6 +41,33 @@ export interface CreateBotPayload {
 	workdir?: string;
 }
 
+export interface PatchBotPayload {
+	name?: string;
+	color?: string;
+	instructions?: string;
+	enabled?: boolean;
+	/** brain: provider and model always travel together */
+	provider?: string;
+	model?: string;
+	/** 'local' | 'none' (v1); a local computer may carry its workdir */
+	computer?: string;
+	workdir?: string;
+	tools?: { tool: string; policy: ToolPolicy }[];
+}
+
+export interface CreateRoutinePayload {
+	bot_id: string;
+	label: string;
+	every_secs: number;
+	enabled?: boolean;
+}
+
+export interface PatchRoutinePayload {
+	enabled?: boolean;
+	label?: string;
+	every_secs?: number;
+}
+
 export interface ChatResponse {
 	bot_id?: string;
 	message?: { id?: string; content?: string; role?: string };
@@ -49,6 +76,14 @@ export interface ChatResponse {
 
 export const api = {
 	state: () => request<AppState>('/api/state'),
+	patchBot: (id: string, payload: PatchBotPayload) =>
+		request<{ bot?: unknown }>(`/api/bots/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
+	routines: (botId: string) =>
+		request<unknown[]>(`/api/routines?bot=${encodeURIComponent(botId)}`),
+	createRoutine: (payload: CreateRoutinePayload) =>
+		request<unknown>('/api/routines', { method: 'POST', body: payload }),
+	patchRoutine: (id: string, patch: PatchRoutinePayload) =>
+		request<unknown>(`/api/routines/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch }),
 	createBot: (payload: CreateBotPayload) => request<unknown>('/api/bots', { method: 'POST', body: payload }),
 	chat: (botId: string, content: string) =>
 		request<ChatResponse>(`/api/bots/${encodeURIComponent(botId)}/chat`, { method: 'POST', body: { content } }),

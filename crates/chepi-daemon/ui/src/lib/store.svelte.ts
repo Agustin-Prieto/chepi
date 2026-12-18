@@ -1,4 +1,4 @@
-import { api, ApiError, type CreateBotPayload } from './api';
+import { api, ApiError, type CreateBotPayload, type PatchBotPayload } from './api';
 import { connectSSE, type SseHandle } from './sse';
 import type {
 	AppState,
@@ -6,8 +6,11 @@ import type {
 	Connection,
 	Entry,
 	Question,
+	Routine,
 	SSEEvent,
 	ToolCall,
+	ToolPolicy,
+	ToolRow,
 	ToolStatus,
 	UsageToday
 } from './types';
@@ -26,6 +29,13 @@ function optString(v: unknown): string | undefined {
 function asNumber(v: unknown): number | undefined {
 	return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
+/** A timestamp as ISO: unix seconds (or ms) are normalized, strings pass through. */
+function optTime(v: unknown): string | undefined {
+	if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+		return new Date(v > 1e12 ? v : v * 1000).toISOString();
+	}
+	return optString(v);
+}
 function asArray<T>(v: unknown, map: (item: unknown, i: number) => T): T[] {
 	return Array.isArray(v) ? v.map(map) : [];
 }
@@ -33,6 +43,17 @@ function asArray<T>(v: unknown, map: (item: unknown, i: number) => T): T[] {
 function parseBot(raw: unknown, i: number): Bot {
 	const r = asRecord(raw);
 	const id = optString(r['id']) ?? optString(r['name']) ?? `bot-${i}`;
+	const tools = Array.isArray(r['tools'])
+		? (r['tools'] as unknown[])
+			.map((t): ToolRow | null => {
+				const tr = asRecord(t);
+				const name = optString(tr['tool']);
+				if (!name) return null;
+				const policy = optString(tr['policy']) as ToolPolicy | undefined;
+				return { tool: name, policy: policy ?? 'auto' };
+			})
+			.filter((t): t is ToolRow => t !== null)
+		: undefined;
 	return {
 		id,
 		name: optString(r['name']) ?? id,
@@ -43,7 +64,9 @@ function parseBot(raw: unknown, i: number): Bot {
 		model: optString(r['model']),
 		computer: optString(r['computer']),
 		workdir: optString(r['workdir']),
-		status: optString(r['status'])
+		status: optString(r['status']),
+		instructions: optString(r['instructions']),
+		tools
 	};
 }
 
@@ -92,6 +115,18 @@ function parseState(raw: unknown): AppState {
 	};
 }
 
+function parseRoutine(raw: unknown, i: number, botId: string): Routine {
+	const r = asRecord(raw);
+	return {
+		id: optString(r['id']) ?? `routine-${i}`,
+		bot_id: optString(r['bot_id']) ?? optString(r['botId']) ?? botId,
+		label: optString(r['label']) ?? optString(r['id']) ?? `routine-${i}`,
+		enabled: typeof r['enabled'] === 'boolean' ? r['enabled'] : true,
+		every_secs: asNumber(r['every_secs']) ?? 0,
+		last_run: typeof r['last_run'] === 'number' ? r['last_run'] : null
+	};
+}
+
 function parseConnection(raw: unknown, i: number): Connection {
 	const r = asRecord(raw);
 	const models = Array.isArray(r['models'])
@@ -123,7 +158,7 @@ function parseQuestion(raw: unknown, botId: string): Question | null {
 
 // ── Store ───────────────────────────────────────────────────
 
-export type Screen = 'chat' | 'create-bot';
+export type Screen = 'chat' | 'create-bot' | 'bot-settings';
 export type SseState = 'connecting' | 'open' | 'reconnecting';
 
 let entrySeq = 0;
@@ -146,6 +181,9 @@ class AppStore {
 	sseStatus = $state<SseState>('connecting');
 	lastError = $state<string | null>(null);
 	timelines: Record<string, Entry[]> = $state({});
+	routines: Record<string, Routine[]> = $state({});
+	routinesLoaded: Record<string, boolean> = $state({});
+	routinesLoading = $state(false);
 
 	#sse: SseHandle | null = null;
 
@@ -241,6 +279,101 @@ class AppStore {
 		this.createCatervaId = catervaId;
 		this.screen = 'create-bot';
 		if (this.narrow) this.drawerOpen = false;
+	}
+
+	openBotSettings(botId?: string): void {
+		if (botId) this.activeBotId = botId;
+		this.screen = 'bot-settings';
+		if (this.narrow) this.drawerOpen = false;
+	}
+
+	// ── Bot settings (PATCH /api/bots/:id) ──────────────────
+
+	async saveBot(id: string, payload: PatchBotPayload): Promise<Bot | null> {
+		try {
+			const raw = await api.patchBot(id, payload);
+			const updated = parseBot(asRecord(raw)['bot'] ?? raw, 0);
+			const prev = this.data.bots.find((b) => b.id === id);
+			// The PATCH response echoes persona/brain but not instructions or
+			// tools, so keep prior knowledge and overlay what was sent.
+			const merged: Bot = {
+				...(prev ?? updated),
+				...updated,
+				instructions: updated.instructions ?? (payload.instructions ?? prev?.instructions),
+				tools: updated.tools ?? (payload.tools ?? prev?.tools)
+			};
+			this.data.bots = this.data.bots.map((b) => (b.id === id ? merged : b));
+			this.lastError = null;
+			return merged;
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 401) this.needsToken = true;
+			else this.lastError = err instanceof Error ? err.message : String(err);
+			return null;
+		}
+	}
+
+	// ── Routines (GET/POST /api/routines, PATCH /api/routines/:id) ──
+
+	routinesFor(botId: string): Routine[] {
+		return this.routines[botId] ?? [];
+	}
+
+	async ensureRoutines(botId: string): Promise<void> {
+		if (!botId || this.routinesLoading) return;
+		this.routinesLoading = true;
+		try {
+			const raw = await api.routines(botId);
+			this.routines = { ...this.routines, [botId]: asArray(raw, (item, i) => parseRoutine(item, i, botId)) };
+			this.routinesLoaded = { ...this.routinesLoaded, [botId]: true };
+			this.lastError = null;
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 401) this.needsToken = true;
+			else this.lastError = err instanceof Error ? err.message : String(err);
+		} finally {
+			this.routinesLoading = false;
+		}
+	}
+
+	/** Optimistic toggle with rollback when the PATCH fails. */
+	async toggleRoutine(botId: string, routine: Routine): Promise<void> {
+		const next = !routine.enabled;
+		this.routines = {
+			...this.routines,
+			[botId]: this.routinesFor(botId).map((r) => (r.id === routine.id ? { ...r, enabled: next } : r))
+		};
+		try {
+			const raw = await api.patchRoutine(routine.id, { enabled: next });
+			const updated = parseRoutine(raw, 0, botId);
+			this.routines = {
+				...this.routines,
+				[botId]: this.routinesFor(botId).map((r) => (r.id === routine.id ? { ...updated, enabled: next } : r))
+			};
+			this.lastError = null;
+		} catch (err) {
+			// Rollback to the previous toggle state.
+			this.routines = {
+				...this.routines,
+				[botId]: this.routinesFor(botId).map((r) => (r.id === routine.id ? { ...r, enabled: !next } : r))
+			};
+			if (err instanceof ApiError && err.status === 401) this.needsToken = true;
+			else this.lastError = err instanceof Error ? err.message : String(err);
+		}
+	}
+
+	/** Add a routine, then refresh the list so ids/last_run come from the daemon. */
+	async addRoutine(botId: string, label: string, everySecs: number, enabled = true): Promise<boolean> {
+		try {
+			await api.createRoutine({ bot_id: botId, label, every_secs: everySecs, enabled });
+			const raw = await api.routines(botId);
+			this.routines = { ...this.routines, [botId]: asArray(raw, (item, i) => parseRoutine(item, i, botId)) };
+			this.routinesLoaded = { ...this.routinesLoaded, [botId]: true };
+			this.lastError = null;
+			return true;
+		} catch (err) {
+			if (err instanceof ApiError && err.status === 401) this.needsToken = true;
+			else this.lastError = err instanceof Error ? err.message : String(err);
+			return false;
+		}
 	}
 
 	async send(bot: Bot, content: string): Promise<void> {
@@ -452,6 +585,14 @@ class AppStore {
 				const text = optString(result['summary']) ?? optString(result['text']) ?? optString(result['output']);
 				const origin = optString(ev['origin']) ?? 'work';
 				const status = optString(result['status']);
+				const at =
+					optTime(ev['at']) ??
+					optTime(ev['finished_at']) ??
+					optTime(ev['time']) ??
+					optTime(payload['at']) ??
+					optTime(payload['finished_at']) ??
+					optTime(result['at']) ??
+					optTime(result['finished_at']);
 				// A finished chat turn is already rendered as its assistant reply
 				// (message.done); a work card repeating the same text would show the
 				// reply twice. Failed turns keep the card: they have no reply.
@@ -466,7 +607,8 @@ class AppStore {
 							origin,
 							title: optString(ev['title']) ?? optString(result['title']) ?? w.title ?? undefined,
 							text,
-							usage: optString(result['usage']) ?? undefined
+							usage: optString(result['usage']) ?? undefined,
+							at
 						}
 					});
 				}

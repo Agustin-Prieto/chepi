@@ -1,6 +1,6 @@
 //! The API surface (design §9) behind the bearer token, plus the static
-//! SPA at `/`. Connections never return key material; `PATCH
-//! /api/routines/:id` is step 5 and answers 501 until then.
+//! SPA at `/`. Connections never return key material; routines are
+//! listed, created and toggled through `/api/routines` (step 5).
 
 use std::sync::Arc;
 
@@ -37,6 +37,7 @@ pub fn router(state: Arc<DaemonState>, ui_dist: &std::path::Path) -> Router {
         .route("/api/usage", get(get_usage))
         .route("/api/audit", get(get_audit))
         .route("/api/events", get(get_events))
+        .route("/api/routines", get(get_routines).post(post_routine))
         .route("/api/routines/{id}", patch(patch_routine))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -325,7 +326,7 @@ async fn post_chat(
         return Err(ApiError::bad_request("chat needs a non-empty \"content\""));
     }
     let bot = require_bot(&state, &id)?;
-    let start = chat::start_chat(&state, bot, content)?;
+    let start = chat::start_work_run(&state, bot, content, chat::RunOrigin::Chat)?;
     let bot_id = start.bot_id.clone();
     let work_id = start.work_id.clone();
     match start.result.await {
@@ -373,11 +374,128 @@ async fn post_answer(
         .into_response())
 }
 
-async fn patch_routine() -> Response {
-    ApiError::not_implemented(
-        "routines are read-only in the shell; PATCH /api/routines waits for step 5",
-    )
-    .into_response()
+// ── Routines (step 5) ──────────────────────────────────────
+
+/// The store only lists a bot's routines, so the collection walks the
+/// bots (the same pass the scheduler uses) and sorts by id. A `?bot=`
+/// filter narrows to that bot's routines; an unknown bot filters to an
+/// empty list.
+async fn get_routines(
+    State(state): State<Arc<DaemonState>>,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    let filter = params.get("bot").filter(|bot| !bot.is_empty());
+    let mut routines = Vec::new();
+    for bot in state.store.list_bots()? {
+        if let Some(bot_id) = filter {
+            if bot.id.as_str() != bot_id {
+                continue;
+            }
+        }
+        routines.extend(state.store.list_routines(&bot.id)?);
+    }
+    routines.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+    let list: Vec<Value> = routines.iter().map(dto::routine_json).collect();
+    Ok((StatusCode::OK, Json(Value::Array(list))).into_response())
+}
+
+async fn post_routine(
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let bot_id = body
+        .get("bot_id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if bot_id.is_empty() {
+        return Err(ApiError::bad_request("a routine needs a \"bot_id\""));
+    }
+    let label = body
+        .get("label")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if label.is_empty() {
+        return Err(ApiError::bad_request("a routine needs a non-empty \"label\""));
+    }
+    let every_secs = body
+        .get("every_secs")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if every_secs == 0 {
+        return Err(ApiError::bad_request(
+            "\"every_secs\" must be a number of seconds greater than zero",
+        ));
+    }
+    let bot = require_bot(&state, &bot_id)?;
+    let enabled = body.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let routine = chepi_core::routine::Routine {
+        id: chepi_core::ids::RoutineId::new(state.next_routine_id()),
+        bot: bot.id.clone(),
+        label,
+        enabled,
+        every_secs,
+        last_run: None,
+    };
+    state.store.put_routine(&routine)?;
+    Ok((StatusCode::CREATED, Json(dto::routine_json(&routine))).into_response())
+}
+
+/// The toggle and the cadence/label edit (S4): `enabled` flips the
+/// routine's own on/off switch — independent of the bot's; `label` and
+/// `every_secs` are optional edits. A zero cadence is a 400 and the
+/// routine is left untouched.
+async fn patch_routine(
+    State(state): State<Arc<DaemonState>>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let mut routine = require_routine(&state, &id)?;
+    if let Some(value) = body.get("enabled") {
+        let enabled = value.as_bool().ok_or_else(|| {
+            ApiError::bad_request("\"enabled\" must be a boolean")
+        })?;
+        routine.enabled = enabled;
+    }
+    if let Some(value) = body.get("label") {
+        let label = value
+            .as_str()
+            .ok_or_else(|| ApiError::bad_request("\"label\" must be a string"))?
+            .trim();
+        if label.is_empty() {
+            return Err(ApiError::bad_request(
+                "a routine needs a non-empty \"label\"",
+            ));
+        }
+        routine.label = label.to_string();
+    }
+    if let Some(value) = body.get("every_secs") {
+        let secs = value.as_u64().ok_or_else(|| {
+            ApiError::bad_request(
+                "\"every_secs\" must be a number of seconds greater than zero",
+            )
+        })?;
+        if secs == 0 {
+            return Err(ApiError::bad_request(
+                "\"every_secs\" must be greater than zero",
+            ));
+        }
+        routine.every_secs = secs;
+    }
+    state.store.put_routine(&routine)?;
+    Ok((StatusCode::OK, Json(dto::routine_json(&routine))).into_response())
+}
+
+fn require_routine(
+    state: &Arc<DaemonState>,
+    id: &str,
+) -> Result<chepi_core::routine::Routine, ApiError> {
+    state
+        .store
+        .get_routine(&chepi_core::ids::RoutineId::new(id))?
+        .ok_or_else(|| ApiError::not_found(format!("no routine \"{id}\"")))
 }
 
 // ── Connections ────────────────────────────────────────────

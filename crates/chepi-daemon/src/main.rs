@@ -47,6 +47,23 @@ async fn serve(config: DaemonConfig) -> ExitCode {
     }
     let app = chepi_daemon::router(Arc::clone(&state), &config.ui_dist);
 
+    // The routine scheduler (design §5 "a routine fires"): a fixed
+    // 15-second cadence over the store. `tick` is synchronous and the
+    // spawned task owns its own `Arc` — nothing is held across the await
+    // but the interval itself. In tests the tick is called directly.
+    const SCHEDULER_TICK_SECS: u64 = 15;
+    let scheduler_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        let mut interval =
+            tokio::time::interval(std::time::Duration::from_secs(SCHEDULER_TICK_SECS));
+        loop {
+            interval.tick().await;
+            if let Err(error) = chepi_daemon::scheduler::tick(&scheduler_state) {
+                eprintln!("chepi-daemon: scheduler tick failed: {}", error.message);
+            }
+        }
+    });
+
     let listener = match tokio::net::TcpListener::bind(&config.addr).await {
         Ok(listener) => listener,
         Err(error) => {

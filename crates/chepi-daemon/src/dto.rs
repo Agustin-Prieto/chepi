@@ -198,6 +198,19 @@ pub fn usage_today_json(
     value
 }
 
+/// The routine wire shape (step 5): the SPA parses these keys defensively.
+/// `last_run` is unix seconds, `null` when the routine never ran.
+pub fn routine_json(routine: &chepi_core::routine::Routine) -> Value {
+    json!({
+        "id": routine.id.as_str(),
+        "bot_id": routine.bot.as_str(),
+        "label": routine.label,
+        "enabled": routine.enabled,
+        "every_secs": routine.every_secs,
+        "last_run": routine.last_run,
+    })
+}
+
 /// The connection wire shape (`types.ts Connection`): the shell kind is
 /// `llm` for every provider connection; `models` lists the model ids the
 /// registered bots pin on it (the model picker groups by connection).

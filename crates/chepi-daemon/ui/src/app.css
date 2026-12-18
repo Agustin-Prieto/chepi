@@ -383,6 +383,61 @@ select {
 	border-radius: 8px; padding: 8px 10px;
 }
 
+/* ── Screens: bot settings (artboard 04) ───────────────── */
+.main-scroll { display: block; overflow-y: auto; }
+.page-id .linklike, .side-hint .linklike {
+	background: none; border: 0; padding: 0; color: var(--accent);
+	font: inherit; cursor: pointer; text-decoration: none;
+}
+.page-id .linklike:hover { color: #b9a1fa; }
+.gear {
+	display: inline-flex; align-items: center; justify-content: center;
+	width: 22px; height: 22px; border: 0; border-radius: 6px;
+	background: none; color: var(--faint); cursor: pointer; padding: 0;
+}
+.gear:hover { color: var(--text); background: var(--panel-2); }
+.btn.small { font: 600 12.5px/1 var(--sans); padding: 7px 11px; }
+
+/* On/off switch (routines) */
+.switch {
+	position: relative; width: 34px; height: 20px; flex: none;
+	border-radius: 999px; border: 1px solid var(--line-2);
+	background: var(--line-2); padding: 0; cursor: pointer;
+}
+.switch[aria-checked="true"] { background: var(--accent); border-color: var(--accent); }
+.switch::after {
+	content: ""; position: absolute; top: 1px; left: 1px; width: 16px; height: 16px;
+	border-radius: 50%; background: var(--bg); transition: transform .15s ease;
+}
+.switch[aria-checked="true"]::after { transform: translateX(14px); background: #fff; }
+
+/* Read-only tables (tools, routines) */
+.tbl { width: 100%; border-collapse: collapse; }
+.tbl th {
+	text-align: left; font: 600 10.5px/1 var(--sans); letter-spacing: .08em;
+	text-transform: uppercase; color: var(--faint); padding: 2px 8px 8px 0;
+}
+.tbl td { padding: 8px 8px 8px 0; border-top: 1px solid var(--line); vertical-align: top; }
+.tbl .tname { display: block; font-family: var(--mono); font-size: 12.5px; font-weight: 600; }
+.tbl .tname.plain { font-family: var(--sans); font-size: 13px; }
+.tbl .tdesc { display: block; font-size: 12px; color: var(--faint); margin-top: 1px; }
+.tbl td select { width: auto; min-width: 96px; }
+.tbl .col-perm { width: 120px; }
+.tbl .col-on { width: 44px; text-align: right; }
+.tbl .del {
+	background: none; border: 0; color: var(--faint); cursor: pointer;
+	font-size: 12px; padding: 2px 4px; border-radius: 5px;
+}
+.tbl .del:hover { color: var(--warn); background: var(--warn-bg); }
+.card.flush { padding: 12px 14px; }
+.tbl-empty { margin: 0; font-size: 12.5px; color: var(--faint); }
+
+.routine .last { font: 11px/1.4 var(--mono); color: var(--faint); }
+
+/* Instruction cap + save feedback */
+.field .hint.over, .faint.over { color: var(--warn); }
+.faint.ok { color: var(--ok); }
+
 /* ── Model picker dialog ───────────────────────────────── */
 .backdrop {
 	position: fixed; inset: 0; background: rgba(8, 8, 10, .6);

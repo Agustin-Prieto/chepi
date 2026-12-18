@@ -5,6 +5,7 @@
 	import Rail from './components/Rail.svelte';
 	import ChatScreen from './components/ChatScreen.svelte';
 	import CreateBotScreen from './components/CreateBotScreen.svelte';
+	import BotSettingsScreen from './components/BotSettingsScreen.svelte';
 	import RightSidebar from './components/RightSidebar.svelte';
 	import AuthPrompt from './components/AuthPrompt.svelte';
 
@@ -76,8 +77,12 @@
 	<Rail open={store.narrow && store.drawerOpen} inert={store.narrow && !store.drawerOpen} />
 	{#if store.screen === 'chat'}
 		<ChatScreen />
-	{:else}
+	{:else if store.screen === 'create-bot'}
 		<CreateBotScreen initialCatervaId={store.createCatervaId} />
+	{:else if store.screen === 'bot-settings' && store.activeBot}
+		<BotSettingsScreen bot={store.activeBot} />
+	{:else}
+		<ChatScreen />
 	{/if}
 	{#if !store.narrow}
 		<RightSidebar />
