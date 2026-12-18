@@ -7,6 +7,7 @@ import type {
 	Bot,
 	Connection,
 	ConnectionTestResult,
+	Decision,
 	Entry,
 	Question,
 	Routine,
@@ -116,6 +117,10 @@ function parseState(raw: unknown): AppState {
 	return {
 		bots: asArray(r['bots'], parseBot),
 		catervas: asArray(r['catervas'], parseCaterva),
+		// Open permission questions (S1): each restores a paused card on boot.
+		questions: asArray(r['questions'] ?? r['open_questions'], (item) => parseQuestion(item, '')).filter(
+			(q): q is Question => q !== null && q.bot_id !== ''
+		),
 		running_works: asArray(r['running_works'] ?? r['runningWorks'], parseWork),
 		usage_today: parseUsage(r['usage_today'] ?? r['usageToday'] ?? {})
 	};
@@ -213,7 +218,8 @@ function parseQuestion(raw: unknown, botId: string): Question | null {
 		kind: optString(r['kind']) ?? undefined,
 		title,
 		context: optString(r['context']) ?? undefined,
-		command: optString(r['command']) ?? optString(r['cmd']) ?? undefined
+		// The tool input travels as `command` (or `cmd`/`input` defensively).
+		command: optString(r['command']) ?? optString(r['cmd']) ?? optString(r['input']) ?? undefined
 	};
 }
 
@@ -255,6 +261,9 @@ class AppStore {
 	routinesLoading = $state(false);
 
 	#sse: SseHandle | null = null;
+	/** Questions this client answered with "always": the card lingers briefly
+	 * to confirm the persisted trust, so the SSE answer event must not drop it. */
+	#alwaysAnswered = new Set<string>();
 
 	get activeBot(): Bot | undefined {
 		return this.data.bots.find((b) => b.id === this.activeBotId);
@@ -295,6 +304,14 @@ class AppStore {
 		if (next.length !== list.length) this.timelines[botId] = next;
 	}
 
+	/** Push a question card unless that question id is already on the timeline. */
+	#pushQuestion(q: Question): void {
+		if (!q.bot_id) return;
+		const list = this.timelines[q.bot_id] ?? [];
+		if (list.some((e) => e.kind === 'question' && e.question.id === q.id)) return;
+		this.#push(q.bot_id, { key: `question-${q.id}`, kind: 'question', id: q.id, question: q });
+	}
+
 	// Boot: load state once, then keep the SSE stream alive.
 	async boot(): Promise<void> {
 		this.#sse?.stop();
@@ -319,6 +336,9 @@ class AppStore {
 			if (!this.activeBotId || !this.data.bots.some((b) => b.id === this.activeBotId)) {
 				this.activeBotId = this.data.bots[0]?.id ?? null;
 			}
+			// Restore the paused permission cards (S1): each open question from
+			// the state re-renders its card; already-delivered ones are skipped.
+			for (const q of this.data.questions ?? []) this.#pushQuestion(q);
 		} catch (err) {
 			if (err instanceof ApiError && err.status === 401) {
 				this.needsToken = true;
@@ -599,13 +619,37 @@ class AppStore {
 		}
 	}
 
-	async answerQuestion(question: Question, decision: 'allow_once' | 'always' | 'deny'): Promise<void> {
+	async answerQuestion(question: Question, decision: Decision): Promise<void> {
+		if (decision === 'always') this.#alwaysAnswered.add(question.id);
 		try {
 			await api.answer(question.id, decision);
-			this.#dropEntry(question.bot_id, (e) => e.kind === 'question' && e.question.id === question.id);
+			if (decision === 'always') {
+				// S2: "always" persisted the tool policy as auto. Mark the card
+				// so it shows the trust note, refresh the state (bot settings
+				// reads the bot from here), and remove the card shortly after.
+				this.#markTrusted(question.bot_id, question.id);
+				void this.load();
+				setTimeout(() => {
+					this.#alwaysAnswered.delete(question.id);
+					this.#dropEntry(question.bot_id, (e) => e.kind === 'question' && e.question.id === question.id);
+				}, 2500);
+			} else {
+				this.#dropEntry(question.bot_id, (e) => e.kind === 'question' && e.question.id === question.id);
+			}
+			this.lastError = null;
 		} catch (err) {
+			this.#alwaysAnswered.delete(question.id);
 			if (err instanceof ApiError && err.status === 401) this.needsToken = true;
 			else this.lastError = err instanceof Error ? err.message : String(err);
+		}
+	}
+
+	#markTrusted(botId: string, id: string): void {
+		const list = this.timelines[botId];
+		const found = list?.find((e) => e.kind === 'question' && e.question.id === id);
+		if (found && found.kind === 'question' && list) {
+			found.trusted = true;
+			this.timelines[botId] = [...list];
 		}
 	}
 
@@ -730,13 +774,15 @@ class AppStore {
 			}
 			case 'question.created': {
 				const q = parseQuestion(asRecord(ev['question'] ?? payload['question'] ?? ev), botId);
-				if (!q || !q.bot_id) return;
-				this.#push(q.bot_id, { key: nextKey('q'), kind: 'question', id: q.id, question: q });
+				if (q) this.#pushQuestion(q);
 				return;
 			}
 			case 'question.answered': {
 				const id = optString(ev['id']) ?? optString(payload['id']) ?? optString(payload['question_id']);
 				if (!id) return;
+				// An "always" answered here keeps its card for the trust note;
+				// answerQuestion removes it once the note has been shown.
+				if (this.#alwaysAnswered.has(id)) return;
 				for (const bot of this.data.bots) {
 					this.#dropEntry(bot.id, (e) => e.kind === 'question' && e.question.id === id);
 				}

@@ -70,7 +70,7 @@
 			{:else if entry.kind === 'tool'}
 				<ToolCard entry={entry} />
 			{:else if entry.kind === 'question'}
-				<QuestionCard question={entry.question} botName={bot.name} />
+				<QuestionCard question={entry.question} botName={bot.name} trusted={entry.trusted} />
 			{:else}
 				<WorkCard work={entry.work} />
 			{/if}
