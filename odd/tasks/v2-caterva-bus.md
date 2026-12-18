@@ -67,3 +67,17 @@ message to a peer through the bus guards already living in
   scout Work started with run origin "bot" (runs: scout bot ok) and its
   transcript finished with «¡Estoy vivo, Engineer!». Schema v5; suite 155
   passed, 0 failed, 2 ignored, 0 warnings.
+- L5 (evidence): native review of the v2 candidate (lineage
+  review-41c63ed46bb23bee, escalated item 2, 4 lenses): APPROVED and
+  acknowledged (authority burned). No CRITICAL/BLOCKER; 12 advisories:
+  deliver() is check-then-act (busy scan + guard counts + insert not
+  serialized — concurrent deliveries can both pass limits, two works on
+  one target), bus row recorded before start_work_run with no rollback
+  (phantom rows inflate pair/hour caps on a refused start), existence/
+  disabled/brain denials before the peer check leak caterva-external bot
+  state to the model (enum oracle), self-messaging passes is_peer (only
+  the busy guard defuses it), thread id counter resets on restart (same
+  second could reuse a thread id), bus_thread_depth store query unused
+  (depth from RunOrigin), BusAck::delivered ignored, FK to bots without
+  ON DELETE if a delete path exists, `_ => None` weakened the origin
+  match.
