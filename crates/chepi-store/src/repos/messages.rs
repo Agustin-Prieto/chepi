@@ -86,6 +86,22 @@ impl Store {
         self.with_conn(|conn| append_message_on(conn, message))
     }
 
+    /// The text of the work's user row (the bus delivery's instruction).
+    pub fn first_work_message_text(&self, work: &WorkId) -> Result<Option<String>, StoreError> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT text FROM messages WHERE work = ?1 AND role = 'user' ORDER BY id LIMIT 1",
+            )?;
+            let mut rows = stmt.query(params_from_iter([SqlValue::Text(
+                work.as_str().to_string(),
+            )]))?;
+            match rows.next()? {
+                Some(row) => Ok(Some(row.get(0)?)),
+                None => Ok(None),
+            }
+        })
+    }
+
     /// Lists timeline rows, oldest first, optionally for one bot.
     pub fn list_messages(&self, bot: Option<&BotId>) -> Result<Vec<MessageRecord>, StoreError> {
         self.with_conn(|conn| {

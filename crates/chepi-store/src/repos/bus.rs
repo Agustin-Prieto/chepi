@@ -4,12 +4,51 @@
 //! thread, its turns, the messages a pair exchanged in the current hour,
 //! and what one bot sent in the current hour.
 
+use chepi_core::guards::{self, BusDenial as GuardDenial, BusMeasurements, Limits};
 use chepi_core::ids::BotId;
+
+use std::fmt;
 
 use rusqlite::{Row, params};
 
 use crate::error::StoreError;
 use crate::store::Store;
+
+/// Why an atomic bus delivery failed (the daemon maps each case to the
+/// reason the model sees).
+#[derive(Debug)]
+pub enum BusDeliveryError {
+    /// The target bot already has a work running.
+    Busy,
+    /// A guard limit was hit; carries the denial that names it.
+    Guard(GuardDenial),
+    /// Any other store failure; the transaction rolled back.
+    Store(StoreError),
+}
+
+impl fmt::Display for BusDeliveryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            BusDeliveryError::Busy => f.write_str("the target bot already has a work running"),
+            BusDeliveryError::Guard(denial) => write!(f, "bus guard: {denial:?}"),
+            BusDeliveryError::Store(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for BusDeliveryError {}
+
+impl From<rusqlite::Error> for BusDeliveryError {
+    fn from(error: rusqlite::Error) -> Self {
+        BusDeliveryError::Store(StoreError::from(error))
+    }
+}
+
+impl From<StoreError> for BusDeliveryError {
+    fn from(error: StoreError) -> Self {
+        BusDeliveryError::Store(error)
+    }
+}
 
 /// One bot-to-bot bus message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,6 +201,52 @@ pub(crate) fn bus_bot_hour_messages_on(
         |row| row.get(0),
     )?;
     Ok(count as u32)
+}
+
+impl Store {
+    /// Delivers a bus message atomically (package 3 S4): the busy check,
+    /// the guard measurements, the bus row, the target work and its user
+    /// timeline row commit together — either all land or none does.
+    pub fn deliver_bus_message(
+        &self,
+        work: &chepi_core::domain::Work,
+        entry: &BusEntry,
+        message: &crate::repos::MessageRecord,
+        sender: &BotId,
+        target: &BotId,
+        now_secs: u64,
+    ) -> Result<(), BusDeliveryError> {
+        self.with_tx(|tx| {
+            let running: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM works WHERE bot = ?1 AND status = 'running'",
+                rusqlite::params![entry.to_bot.as_str()],
+                |row| row.get(0),
+            )?;
+            if running > 0 {
+                return Err(BusDeliveryError::Busy);
+            }
+            let measurements = BusMeasurements {
+                chain_depth: entry.depth,
+                thread_turns: bus_thread_turns_on(tx, &entry.thread)?,
+                pair_messages: bus_pair_messages_on(tx, sender, target, now_secs)?,
+                bot_hour_messages: bus_bot_hour_messages_on(tx, sender, now_secs)?,
+            };
+            if let guards::BusVerdict::Deny(denial) =
+                guards::check(&measurements, &Limits::default())
+            {
+                return Err(BusDeliveryError::Guard(denial));
+            }
+            insert_bus_message_on(tx, entry)?;
+            crate::repos::works::start_work_on(
+                tx,
+                work,
+                &self.transcripts().pointer_for(&work.id)?,
+                now_secs,
+            )?;
+            crate::repos::messages::append_message_on(tx, message)?;
+            Ok(())
+        })
+    }
 }
 
 /// The `insert_bus_message` statements on a caller-provided connection.

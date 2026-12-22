@@ -193,6 +193,43 @@ pub fn start_work_run(
     })
 }
 
+/// Spawns the run for a work that a transaction already persisted (the
+/// bus delivery composite): the work row, chat row (none here) and user
+/// timeline row exist; this only broadcasts the started events and
+/// spawns the loop. Failures here are unexpected (the transaction
+/// guaranteed the invariants) and are surfaced to the caller.
+pub fn start_work_run_detached(
+    state: &Arc<DaemonState>,
+    bot: Bot,
+    work: Work,
+    origin: RunOrigin,
+) -> Result<(), ApiError> {
+    state.hub.send(
+        "work.started",
+        work_payload(&origin, bot.id.as_str(), work.id.as_str()),
+    );
+    state.hub.send(
+        "bot.status",
+        json!({"id": bot.id.as_str(), "enabled": true, "status": "running"}),
+    );
+    let content = state
+        .store
+        .first_work_message_text(&work.id)?
+        .ok_or_else(|| ApiError::internal("the bus work has no user message"))?;
+    let (result_tx, _result_rx) = tokio::sync::oneshot::channel();
+    let state = Arc::clone(state);
+    let run_bot = bot.clone();
+    let run_work = work.clone();
+    tokio::spawn(async move {
+        let outcome = run(state, run_bot, run_work, None, content, origin).await;
+        if let Some(reason) = outcome.as_ref().err() {
+            tracing::error!("bus run failed: {reason}");
+        }
+        let _ = result_tx.send(outcome);
+    });
+    Ok(())
+}
+
 /// One full run: deps with sinks wired to the hub and the store, the
 /// runtime loop, and the finalization (timeline, ledger, statuses, SSE).
 async fn run(
