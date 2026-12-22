@@ -282,7 +282,7 @@ async fn run(
                         cost_micros: 0,
                         at_secs: now,
                     }) {
-                        eprintln!("chepi-daemon: could not record the call usage: {error}");
+                        tracing::error!("could not record the call usage: {error}");
                     }
                     persist(
                         &state,
@@ -320,8 +320,8 @@ async fn run(
                 // broadcasting it would wedge the loop forever on a
                 // question the API 404s. Deny instead so the loop keeps
                 // moving and the run finishes.
-                eprintln!(
-                    "chepi-daemon: could not persist question {id}: {error}; denying the tool call to keep the loop moving"
+                tracing::error!(
+                    "could not persist question {id}: {error}; denying the tool call to keep the loop moving"
                 );
                 let _ = sender.send(Decision::Deny);
                 return;
@@ -367,7 +367,7 @@ async fn run(
                 outcome: entry.outcome,
             };
             if let Err(error) = state.store.insert_audit(&record) {
-                eprintln!("chepi-daemon: could not write audit row: {error}");
+                tracing::error!("could not write audit row: {error}");
             }
         })
     };
@@ -510,7 +510,7 @@ async fn finish_run(
         })
         .map(|id| id.to_string())
         .unwrap_or_else(|error| {
-            eprintln!("chepi-daemon: could not append the reply row: {error}");
+            tracing::error!("could not append the reply row: {error}");
             String::new()
         });
     // Only a chat turns the bot's persistent session; a routine's own
@@ -563,7 +563,7 @@ pub fn send_usage_updated(state: &Arc<DaemonState>, now: u64) {
             json!({"usage": crate::dto::usage_today_json(&totals, &entries, &run_counts, false)}),
         ),
         (error, _, _) => {
-            eprintln!("chepi-daemon: could not aggregate usage: {:?}", error.err())
+            tracing::error!("could not aggregate usage: {:?}", error.err());
         }
     }
 }
@@ -622,8 +622,8 @@ pub fn answer_question(
         && let Err(error) = persist_tool_trust(state, &record.question.bot, &record.question.tool)
     {
         // Best-effort: the loop still resumes on the decision.
-        eprintln!(
-            "chepi-daemon: could not persist the tool trust for bot {}: {error}",
+        tracing::error!(
+            "could not persist the tool trust for bot {}: {error}",
             record.question.bot.as_str()
         );
     }
@@ -712,6 +712,6 @@ fn persist_and_send(
 
 fn persist(state: &Arc<DaemonState>, work: &WorkId, now: u64, value: serde_json::Value) {
     if let Err(error) = state.store.append_transcript(work, &value, now) {
-        eprintln!("chepi-daemon: could not append to the transcript: {error}");
+        tracing::error!("could not append to the transcript: {error}");
     }
 }
