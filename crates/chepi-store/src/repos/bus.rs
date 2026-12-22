@@ -35,48 +35,45 @@ fn hour_start(now_secs: u64) -> u64 {
 impl Store {
     /// Records a bus message and returns its row id.
     pub fn insert_bus_message(&self, entry: &BusEntry) -> Result<i64, StoreError> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO bus_messages (from_bot, to_bot, text, thread, depth, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    entry.from_bot.as_str(),
-                    entry.to_bot.as_str(),
-                    entry.text,
-                    entry.thread,
-                    entry.depth,
-                    entry.at_secs as i64,
-                ],
-            )?;
-            Ok(conn.last_insert_rowid())
-        })
+        self.with_conn(|conn| insert_bus_message_on(conn, entry))
     }
 
+    /// Connection-taking twin of [`Self::insert_bus_message`], for `with_tx`
+    /// closures.
+    pub(crate) fn insert_bus_message_on(
+        &self,
+        conn: &rusqlite::Connection,
+        entry: &BusEntry,
+    ) -> Result<i64, StoreError> {
+        insert_bus_message_on(conn, entry)
+    }
     /// The chain depth of a thread: the depth of its deepest message (the
     /// chain the next reply would extend). An empty thread has depth 0.
     pub fn bus_thread_depth(&self, thread: &str) -> Result<u32, StoreError> {
-        self.with_conn(|conn| {
-            let depth: i64 = conn.query_row(
-                "SELECT COALESCE(MAX(depth), 0) FROM bus_messages WHERE thread = ?1",
-                params![thread],
-                |row| row.get(0),
-            )?;
-            Ok(depth as u32)
-        })
+        self.with_conn(|conn| bus_thread_depth_on(conn, thread))
     }
 
+    /// Connection-taking twin of [`Self::bus_thread_depth`].
+    pub(crate) fn bus_thread_depth_on(
+        &self,
+        conn: &rusqlite::Connection,
+        thread: &str,
+    ) -> Result<u32, StoreError> {
+        bus_thread_depth_on(conn, thread)
+    }
     /// The turns in a thread: the count of its messages.
     pub fn bus_thread_turns(&self, thread: &str) -> Result<u32, StoreError> {
-        self.with_conn(|conn| {
-            let turns: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM bus_messages WHERE thread = ?1",
-                params![thread],
-                |row| row.get(0),
-            )?;
-            Ok(turns as u32)
-        })
+        self.with_conn(|conn| bus_thread_turns_on(conn, thread))
     }
 
+    /// Connection-taking twin of [`Self::bus_thread_turns`].
+    pub(crate) fn bus_thread_turns_on(
+        &self,
+        conn: &rusqlite::Connection,
+        thread: &str,
+    ) -> Result<u32, StoreError> {
+        bus_thread_turns_on(conn, thread)
+    }
     /// The messages the pair exchanged in the current hour ending at
     /// `now`, either direction — the design counts "messages exchanged by
     /// this pair in the current window" (§5), so A→B and B→A both count.
@@ -86,35 +83,32 @@ impl Store {
         b: &BotId,
         now_secs: u64,
     ) -> Result<u32, StoreError> {
-        self.with_conn(|conn| {
-            let count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM bus_messages
-                 WHERE at >= ?1 AND at <= ?6
-                   AND ((from_bot = ?2 AND to_bot = ?3) OR (from_bot = ?4 AND to_bot = ?5))",
-                params![
-                    hour_start(now_secs) as i64,
-                    a.as_str(),
-                    b.as_str(),
-                    b.as_str(),
-                    a.as_str(),
-                    now_secs as i64,
-                ],
-                |row| row.get(0),
-            )?;
-            Ok(count as u32)
-        })
+        self.with_conn(|conn| bus_pair_messages_on(conn, a, b, now_secs))
     }
 
+    /// Connection-taking twin of [`Self::bus_pair_messages`].
+    pub(crate) fn bus_pair_messages_on(
+        &self,
+        conn: &rusqlite::Connection,
+        a: &BotId,
+        b: &BotId,
+        now_secs: u64,
+    ) -> Result<u32, StoreError> {
+        bus_pair_messages_on(conn, a, b, now_secs)
+    }
     /// The messages the bot sent in the current hour ending at `now`.
     pub fn bus_bot_hour_messages(&self, bot: &BotId, now_secs: u64) -> Result<u32, StoreError> {
-        self.with_conn(|conn| {
-            let count: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM bus_messages WHERE from_bot = ?1 AND at >= ?2 AND at <= ?3",
-                params![bot.as_str(), hour_start(now_secs) as i64, now_secs as i64],
-                |row| row.get(0),
-            )?;
-            Ok(count as u32)
-        })
+        self.with_conn(|conn| bus_bot_hour_messages_on(conn, bot, now_secs))
+    }
+
+    /// Connection-taking twin of [`Self::bus_bot_hour_messages`].
+    pub(crate) fn bus_bot_hour_messages_on(
+        &self,
+        conn: &rusqlite::Connection,
+        bot: &BotId,
+        now_secs: u64,
+    ) -> Result<u32, StoreError> {
+        bus_bot_hour_messages_on(conn, bot, now_secs)
     }
 
     /// Lists bus messages, oldest first, optionally for one thread (tests
@@ -149,4 +143,88 @@ fn bus_from_row(row: &Row<'_>) -> Result<BusEntry, StoreError> {
         depth: row.get::<_, i64>(5)? as u32,
         at_secs: row.get::<_, i64>(6)? as u64,
     })
+}
+
+/// The `bus_thread_depth` query on a caller-provided connection.
+pub(crate) fn bus_thread_depth_on(
+    conn: &rusqlite::Connection,
+    thread: &str,
+) -> Result<u32, StoreError> {
+    let depth: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(depth), 0) FROM bus_messages WHERE thread = ?1",
+        params![thread],
+        |row| row.get(0),
+    )?;
+    Ok(depth as u32)
+}
+
+/// The `bus_thread_turns` query on a caller-provided connection.
+pub(crate) fn bus_thread_turns_on(
+    conn: &rusqlite::Connection,
+    thread: &str,
+) -> Result<u32, StoreError> {
+    let turns: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM bus_messages WHERE thread = ?1",
+        params![thread],
+        |row| row.get(0),
+    )?;
+    Ok(turns as u32)
+}
+
+/// The `bus_pair_messages` query on a caller-provided connection.
+pub(crate) fn bus_pair_messages_on(
+    conn: &rusqlite::Connection,
+    a: &BotId,
+    b: &BotId,
+    now_secs: u64,
+) -> Result<u32, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM bus_messages
+         WHERE at >= ?1 AND at <= ?6
+           AND ((from_bot = ?2 AND to_bot = ?3) OR (from_bot = ?4 AND to_bot = ?5))",
+        params![
+            hour_start(now_secs) as i64,
+            a.as_str(),
+            b.as_str(),
+            b.as_str(),
+            a.as_str(),
+            now_secs as i64,
+        ],
+        |row| row.get(0),
+    )?;
+    Ok(count as u32)
+}
+
+/// The `bus_bot_hour_messages` query on a caller-provided connection.
+pub(crate) fn bus_bot_hour_messages_on(
+    conn: &rusqlite::Connection,
+    bot: &BotId,
+    now_secs: u64,
+) -> Result<u32, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM bus_messages WHERE from_bot = ?1 AND at >= ?2 AND at <= ?3",
+        params![bot.as_str(), hour_start(now_secs) as i64, now_secs as i64],
+        |row| row.get(0),
+    )?;
+    Ok(count as u32)
+}
+
+/// The `insert_bus_message` statements on a caller-provided connection.
+pub(crate) fn insert_bus_message_on(
+    conn: &rusqlite::Connection,
+    entry: &BusEntry,
+) -> Result<i64, StoreError> {
+    conn.execute(
+        "INSERT INTO bus_messages (from_bot, to_bot, text, thread, depth, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            entry.from_bot.as_str(),
+            entry.to_bot.as_str(),
+            entry.text,
+            entry.thread,
+            entry.depth,
+            entry.at_secs as i64,
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
 }

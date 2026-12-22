@@ -53,15 +53,20 @@ impl Store {
     /// transcript under the state dir. Restarting an existing id is a no-op.
     pub fn start_work(&self, work: &Work, now_secs: u64) -> Result<(), StoreError> {
         let pointer = self.transcripts().pointer_for(&work.id)?;
-        self.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO works (id, bot, status, transcript, transcript_lines, created_at, updated_at)
-                 VALUES (?1, ?2, 'running', ?3, 0, ?4, ?4)
-                 ON CONFLICT(id) DO NOTHING",
-                params![work.id.as_str(), work.bot.as_str(), pointer, now_secs as i64],
-            )?;
-            Ok(())
-        })
+        self.with_conn(|conn| start_work_on(conn, work, &pointer, now_secs))
+    }
+
+    /// Connection-taking twin of [`Self::start_work`], for `with_tx`
+    /// closures. `pointer` comes from `Store::transcripts()` outside the
+    /// transaction.
+    pub(crate) fn start_work_on(
+        &self,
+        conn: &rusqlite::Connection,
+        work: &Work,
+        now_secs: u64,
+    ) -> Result<(), StoreError> {
+        let pointer = self.transcripts().pointer_for(&work.id)?;
+        start_work_on(conn, work, &pointer, now_secs)
     }
 
     pub fn get_work(&self, id: &WorkId) -> Result<Option<Work>, StoreError> {
@@ -152,16 +157,18 @@ impl Store {
         status: WorkStatus,
         now_secs: u64,
     ) -> Result<(), StoreError> {
-        self.with_conn(|conn| {
-            let updated = conn.execute(
-                "UPDATE works SET status = ?2, updated_at = ?3 WHERE id = ?1",
-                params![id.as_str(), status_str(status), now_secs as i64],
-            )?;
-            if updated == 0 {
-                return Err(StoreError::new(format!("no work \"{id}\" to update")));
-            }
-            Ok(())
-        })
+        self.with_conn(|conn| set_work_status_on(conn, id, status, now_secs))
+    }
+
+    /// Connection-taking twin of [`Self::set_work_status`].
+    pub(crate) fn set_work_status_on(
+        &self,
+        conn: &rusqlite::Connection,
+        id: &WorkId,
+        status: WorkStatus,
+        now_secs: u64,
+    ) -> Result<(), StoreError> {
+        set_work_status_on(conn, id, status, now_secs)
     }
 
     /// Appends one JSON line to the work's transcript (under the state
@@ -195,6 +202,44 @@ impl Store {
     pub fn read_transcript(&self, id: &WorkId) -> Result<Vec<JsonValue>, StoreError> {
         self.transcripts().read(id)
     }
+}
+
+/// The `set_work_status` statements on a caller-provided connection.
+pub(crate) fn set_work_status_on(
+    conn: &rusqlite::Connection,
+    id: &WorkId,
+    status: WorkStatus,
+    now_secs: u64,
+) -> Result<(), StoreError> {
+    let updated = conn.execute(
+        "UPDATE works SET status = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id.as_str(), status_str(status), now_secs as i64],
+    )?;
+    if updated == 0 {
+        return Err(StoreError::new(format!("no work \"{id}\" to update")));
+    }
+    Ok(())
+}
+
+/// The `start_work` statements on a caller-provided connection.
+pub(crate) fn start_work_on(
+    conn: &rusqlite::Connection,
+    work: &Work,
+    pointer: &str,
+    now_secs: u64,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO works (id, bot, status, transcript, transcript_lines, created_at, updated_at)
+         VALUES (?1, ?2, 'running', ?3, 0, ?4, ?4)
+         ON CONFLICT(id) DO NOTHING",
+        params![
+            work.id.as_str(),
+            work.bot.as_str(),
+            pointer,
+            now_secs as i64
+        ],
+    )?;
+    Ok(())
 }
 
 fn work_record_from_row(row: &Row<'_>) -> Result<WorkRecord, StoreError> {

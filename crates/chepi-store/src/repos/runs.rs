@@ -37,25 +37,17 @@ pub struct RunListing {
 impl Store {
     /// Records a run and returns its row id.
     pub fn insert_run(&self, run: &RunRecord) -> Result<i64, StoreError> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO runs (bot, work, usage_input, usage_output, usage_cost_micros,
-                                   started_at, finished_at, origin, model)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    run.bot.as_str(),
-                    run.work.as_ref().map(WorkId::as_str),
-                    run.usage.input_tokens as i64,
-                    run.usage.output_tokens as i64,
-                    run.usage.cost_micros as i64,
-                    run.started_at_secs as i64,
-                    run.finished_at_secs.map(|secs| secs as i64),
-                    run.origin.as_deref(),
-                    run.model.as_deref(),
-                ],
-            )?;
-            Ok(conn.last_insert_rowid())
-        })
+        self.with_conn(|conn| insert_run_on(conn, run))
+    }
+
+    /// Connection-taking twin of [`Self::insert_run`], for `with_tx`
+    /// closures.
+    pub(crate) fn insert_run_on(
+        &self,
+        conn: &rusqlite::Connection,
+        run: &RunRecord,
+    ) -> Result<i64, StoreError> {
+        insert_run_on(conn, run)
     }
 
     /// Lists runs, newest last, optionally for one bot.
@@ -134,4 +126,28 @@ fn run_from_row(row: &Row<'_>) -> Result<RunRecord, StoreError> {
         origin: row.get(8)?,
         model: row.get(9)?,
     })
+}
+
+/// The `insert_run` statements on a caller-provided connection.
+pub(crate) fn insert_run_on(
+    conn: &rusqlite::Connection,
+    run: &RunRecord,
+) -> Result<i64, StoreError> {
+    conn.execute(
+        "INSERT INTO runs (bot, work, usage_input, usage_output, usage_cost_micros,
+                           started_at, finished_at, origin, model)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            run.bot.as_str(),
+            run.work.as_ref().map(WorkId::as_str),
+            run.usage.input_tokens as i64,
+            run.usage.output_tokens as i64,
+            run.usage.cost_micros as i64,
+            run.started_at_secs as i64,
+            run.finished_at_secs.map(|secs| secs as i64),
+            run.origin.as_deref(),
+            run.model.as_deref(),
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
 }

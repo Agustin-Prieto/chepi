@@ -83,26 +83,17 @@ pub struct MessageRecord {
 impl Store {
     /// Appends a timeline row and returns its row id.
     pub fn append_message(&self, message: &MessageRecord) -> Result<i64, StoreError> {
-        self.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO messages (bot, chat, origin, work, role, text, \
-                                       usage_input, usage_output, usage_cost_micros, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                rusqlite::params![
-                    message.bot.as_str(),
-                    message.chat.as_ref().map(ChatSessionId::as_str),
-                    message.origin.as_str(),
-                    message.work.as_ref().map(WorkId::as_str),
-                    message.role.as_str(),
-                    message.text,
-                    message.usage.input_tokens as i64,
-                    message.usage.output_tokens as i64,
-                    message.usage.cost_micros as i64,
-                    message.at_secs as i64,
-                ],
-            )?;
-            Ok(conn.last_insert_rowid())
-        })
+        self.with_conn(|conn| append_message_on(conn, message))
+    }
+
+    /// Connection-taking twin of [`Self::append_message`], for `with_tx`
+    /// closures.
+    pub(crate) fn append_message_on(
+        &self,
+        conn: &rusqlite::Connection,
+        message: &MessageRecord,
+    ) -> Result<i64, StoreError> {
+        append_message_on(conn, message)
     }
 
     /// Lists timeline rows, oldest first, optionally for one bot.
@@ -149,4 +140,29 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> Result<MessageRecord, StoreError
         },
         at_secs: row.get::<_, i64>(10)? as u64,
     })
+}
+
+/// The `append_message` statements on a caller-provided connection.
+pub(crate) fn append_message_on(
+    conn: &rusqlite::Connection,
+    message: &MessageRecord,
+) -> Result<i64, StoreError> {
+    conn.execute(
+        "INSERT INTO messages (bot, chat, origin, work, role, text, \
+                               usage_input, usage_output, usage_cost_micros, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        rusqlite::params![
+            message.bot.as_str(),
+            message.chat.as_ref().map(ChatSessionId::as_str),
+            message.origin.as_str(),
+            message.work.as_ref().map(WorkId::as_str),
+            message.role.as_str(),
+            message.text,
+            message.usage.input_tokens as i64,
+            message.usage.output_tokens as i64,
+            message.usage.cost_micros as i64,
+            message.at_secs as i64,
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
 }
