@@ -46,12 +46,10 @@ pub const MIGRATIONS: &[Migration] = &[
 /// The highest applied version, or 0 on a fresh database.
 pub fn current_version(conn: &Connection) -> Result<u64, StoreError> {
     ensure_table(conn)?;
-    let version: Option<i64> = conn
-        .query_row(
-            "SELECT MAX(version) FROM schema_migrations",
-            [],
-            |row| row.get(0),
-        )?;
+    let version: Option<i64> =
+        conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })?;
     Ok(version.unwrap_or(0) as u64)
 }
 

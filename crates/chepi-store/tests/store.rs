@@ -31,8 +31,8 @@ impl Scratch {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|since| since.subsec_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir()
-            .join(format!("chepi-store-test-{unique}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("chepi-store-test-{unique}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }
@@ -110,11 +110,15 @@ fn migrations_are_idempotent_and_open_twice_is_a_no_op() {
     // Exactly the shipped migrations were applied, exactly once.
     let conn = rusqlite::Connection::open(scratch.0.join("chepi.db")).unwrap();
     let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| row.get(0))
+        .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })
         .unwrap();
     assert_eq!(count, 5);
     let version: i64 = conn
-        .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| row.get(0))
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })
         .unwrap();
     assert_eq!(version, 5);
 }
@@ -144,8 +148,17 @@ fn all_eleven_tables_of_design_7_exist() {
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     for expected in [
-        "bots", "catervas", "connections", "chats", "messages", "works", "runs", "routines",
-        "questions", "usage", "audit_log",
+        "bots",
+        "catervas",
+        "connections",
+        "chats",
+        "messages",
+        "works",
+        "runs",
+        "routines",
+        "questions",
+        "usage",
+        "audit_log",
     ] {
         assert!(
             tables.iter().any(|table| table == expected),
@@ -233,13 +246,13 @@ fn connections_never_carry_key_material() {
     let mut stmt = conn.prepare("SELECT * FROM connections").unwrap();
     let mut rows = stmt.query([]).unwrap();
     while let Some(row) = rows.next().unwrap() {
-        for column in 0..names.len() {
+        for (column, name) in names.iter().enumerate() {
             let value: rusqlite::types::Value = row.get(column).unwrap();
             let text = format!("{value:?}");
             assert!(
                 !text.contains("sk-"),
                 "column {} carries secret-shaped material: {text}",
-                names[column]
+                name
             );
         }
     }
@@ -264,13 +277,7 @@ fn connections_never_carry_key_material() {
             account: "default".to_string(),
         };
         store.put_connection(&stored, 2).unwrap();
-        assert_eq!(
-            store
-                .get_connection(&stored.id)
-                .unwrap()
-                .unwrap(),
-            stored
-        );
+        assert_eq!(store.get_connection(&stored.id).unwrap().unwrap(), stored);
     }
 }
 
@@ -285,7 +292,10 @@ fn a_caterva_round_trips() {
         bot_ids: vec![BotId::new("b1"), BotId::new("b2")],
     };
     store.put_caterva(&caterva, 2).unwrap();
-    assert_eq!(store.get_caterva(&CatervaId::new("ops")).unwrap().unwrap(), caterva);
+    assert_eq!(
+        store.get_caterva(&CatervaId::new("ops")).unwrap().unwrap(),
+        caterva
+    );
     assert_eq!(store.list_catervas().unwrap(), vec![caterva]);
 }
 
@@ -301,7 +311,10 @@ fn a_chat_session_round_trips() {
         turns: 3,
     };
     store.put_chat(&chat, 2).unwrap();
-    assert_eq!(store.get_chat(&ChatSessionId::new("c1")).unwrap().unwrap(), chat);
+    assert_eq!(
+        store.get_chat(&ChatSessionId::new("c1")).unwrap().unwrap(),
+        chat
+    );
     assert_eq!(store.list_chats(&bot.id).unwrap(), vec![chat]);
 }
 
@@ -319,13 +332,19 @@ fn a_routine_round_trips() {
         last_run: Some(50),
     };
     store.put_routine(&routine).unwrap();
-    assert_eq!(store.get_routine(&RoutineId::new("r1")).unwrap().unwrap(), routine);
+    assert_eq!(
+        store.get_routine(&RoutineId::new("r1")).unwrap().unwrap(),
+        routine
+    );
 
     // Toggling off and re-putting persists the new state.
     let mut off = routine.clone();
     off.set_enabled(false);
     store.put_routine(&off).unwrap();
-    assert_eq!(store.get_routine(&RoutineId::new("r1")).unwrap().unwrap(), off);
+    assert_eq!(
+        store.get_routine(&RoutineId::new("r1")).unwrap().unwrap(),
+        off
+    );
     assert_eq!(store.list_routines(&BotId::new("b1")).unwrap(), vec![off]);
 }
 
@@ -348,7 +367,9 @@ fn a_work_round_trips_through_its_statuses() {
     );
     assert_eq!(store.running_works().unwrap(), vec![work.clone()]);
 
-    store.set_work_status(&work.id, WorkStatus::Done, 3).unwrap();
+    store
+        .set_work_status(&work.id, WorkStatus::Done, 3)
+        .unwrap();
     assert_eq!(
         store.get_work(&work.id).unwrap().unwrap().status,
         WorkStatus::Done
@@ -383,7 +404,9 @@ fn bots_never_store_running() {
     let store = open(&scratch);
     let db = scratch.0.join("chepi.db");
     assert!(
-        !column_names(&db, "bots").iter().any(|name| name == "running"),
+        !column_names(&db, "bots")
+            .iter()
+            .any(|name| name == "running"),
         "bots must not store a running column"
     );
 
@@ -400,7 +423,9 @@ fn bots_never_store_running() {
     let works = store.running_works().unwrap();
     assert_eq!(bot.status(&works), BotStatus::Running);
 
-    store.set_work_status(&work.id, WorkStatus::Done, 3).unwrap();
+    store
+        .set_work_status(&work.id, WorkStatus::Done, 3)
+        .unwrap();
     let works = store.running_works().unwrap();
     assert_eq!(bot.status(&works), BotStatus::Idle);
 }
@@ -427,7 +452,9 @@ fn messages_record_origin_work_pointer_and_usage() {
         status: WorkStatus::Done,
     };
     store.start_work(&work, 3).unwrap();
-    store.set_work_status(&work.id, WorkStatus::Done, 4).unwrap();
+    store
+        .set_work_status(&work.id, WorkStatus::Done, 4)
+        .unwrap();
 
     let human = MessageRecord {
         id: None,
@@ -519,7 +546,14 @@ fn transcripts_are_jsonl_one_file_per_work_under_the_state_dir() {
     );
 
     // The DB tracks the line count as an index field.
-    assert_eq!(store.get_work_record(&work.id).unwrap().unwrap().transcript_lines, 3);
+    assert_eq!(
+        store
+            .get_work_record(&work.id)
+            .unwrap()
+            .unwrap()
+            .transcript_lines,
+        3
+    );
 
     // A second work gets its own file; the first stays untouched.
     let other = Work {
@@ -536,7 +570,14 @@ fn transcripts_are_jsonl_one_file_per_work_under_the_state_dir() {
         .lines()
         .count();
     assert_eq!(other_lines, 1);
-    assert_eq!(store.get_work_record(&work.id).unwrap().unwrap().transcript_lines, 3);
+    assert_eq!(
+        store
+            .get_work_record(&work.id)
+            .unwrap()
+            .unwrap()
+            .transcript_lines,
+        3
+    );
 }
 
 #[test]
@@ -638,7 +679,10 @@ fn the_session_kv_round_trips_bytes_and_lists_sorted() {
     store.kv_put("session/a/latest", b"one-v3", 10).unwrap();
     assert_eq!(
         store.kv_list("session/").unwrap(),
-        vec!["session/a/latest".to_string(), "session/b/latest".to_string()]
+        vec![
+            "session/a/latest".to_string(),
+            "session/b/latest".to_string()
+        ]
     );
     assert_eq!(store.kv_list("nothing/").unwrap(), Vec::<String>::new());
 }
@@ -667,10 +711,7 @@ fn a_question_goes_from_open_to_answered() {
     store.insert_question(&question, 3).unwrap();
 
     // Open: no decision yet, listed as open.
-    let open = store
-        .get_question(&QuestionId::new("q1"))
-        .unwrap()
-        .unwrap();
+    let open = store.get_question(&QuestionId::new("q1")).unwrap().unwrap();
     let expected: QuestionRecord = QuestionRecord {
         question: question.clone(),
         created_at_secs: 3,
@@ -683,10 +724,7 @@ fn a_question_goes_from_open_to_answered() {
     store
         .answer_question(&QuestionId::new("q1"), Decision::AllowAlways, 10)
         .unwrap();
-    let answered = store
-        .get_question(&QuestionId::new("q1"))
-        .unwrap()
-        .unwrap();
+    let answered = store.get_question(&QuestionId::new("q1")).unwrap().unwrap();
     assert_eq!(answered.question.decision, Some(Decision::AllowAlways));
     assert_eq!(answered.answered_at_secs, Some(10));
     assert!(store.list_open_questions(None).unwrap().is_empty());
@@ -706,7 +744,9 @@ fn usage_inserts_and_totals_query() {
         status: WorkStatus::Done,
     };
     store.start_work(&work, 2).unwrap();
-    store.set_work_status(&work.id, WorkStatus::Done, 3).unwrap();
+    store
+        .set_work_status(&work.id, WorkStatus::Done, 3)
+        .unwrap();
 
     let insert = |bot: &str, work: Option<WorkId>, usage: Usage, at: u64| {
         store
@@ -761,7 +801,9 @@ fn usage_inserts_and_totals_query() {
             cost_micros: 22_100,
         }
     );
-    let b1 = store.usage_totals(Some(&BotId::new("b1")), None, None).unwrap();
+    let b1 = store
+        .usage_totals(Some(&BotId::new("b1")), None, None)
+        .unwrap();
     assert_eq!(
         b1,
         Usage {
@@ -780,7 +822,9 @@ fn usage_inserts_and_totals_query() {
         }
     );
 
-    let rows = store.list_usage(Some(&BotId::new("b1")), None, None).unwrap();
+    let rows = store
+        .list_usage(Some(&BotId::new("b1")), None, None)
+        .unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].work, Some(WorkId::new("w1")));
     assert_eq!(rows[0].at_secs, 100);
@@ -798,7 +842,9 @@ fn runs_record_the_usage_of_each_run() {
         status: WorkStatus::Done,
     };
     store.start_work(&work, 2).unwrap();
-    store.set_work_status(&work.id, WorkStatus::Done, 3).unwrap();
+    store
+        .set_work_status(&work.id, WorkStatus::Done, 3)
+        .unwrap();
 
     store
         .insert_run(&RunRecord {
@@ -891,7 +937,9 @@ fn audit_inserts_and_reads_back() {
     // Stored exactly as the audit log needs it: "ok" / "error".
     let conn = rusqlite::Connection::open(scratch.0.join("chepi.db")).unwrap();
     let outcome: String = conn
-        .query_row("SELECT outcome FROM audit_log WHERE id = 1", [], |row| row.get(0))
+        .query_row("SELECT outcome FROM audit_log WHERE id = 1", [], |row| {
+            row.get(0)
+        })
         .unwrap();
     assert_eq!(outcome, "ok");
 }
@@ -946,9 +994,15 @@ fn bus_measurements_count_chain_depth_turns_pair_and_hourly_sends() {
 
     // Thread t-1: a→b opens the chain at depth 1, b→a replies at depth 2
     // (its parent's depth + 1), a→b answers at depth 3.
-    store.insert_bus_message(&bus_entry("a", "b", "t-1", 1, 3600)).unwrap();
-    store.insert_bus_message(&bus_entry("b", "a", "t-1", 2, 3700)).unwrap();
-    store.insert_bus_message(&bus_entry("a", "b", "t-1", 3, 3800)).unwrap();
+    store
+        .insert_bus_message(&bus_entry("a", "b", "t-1", 1, 3600))
+        .unwrap();
+    store
+        .insert_bus_message(&bus_entry("b", "a", "t-1", 2, 3700))
+        .unwrap();
+    store
+        .insert_bus_message(&bus_entry("a", "b", "t-1", 3, 3800))
+        .unwrap();
 
     // Chain depth of a thread: the depth of its deepest message; an empty
     // thread has depth 0.
@@ -963,24 +1017,66 @@ fn bus_measurements_count_chain_depth_turns_pair_and_hourly_sends() {
     // Pair rate counts messages the pair exchanged, either direction
     // (§5: "messages exchanged by this pair in the current window").
     assert_eq!(
-        store.bus_pair_messages(&BotId::new("a"), &BotId::new("b"), now).unwrap(),
+        store
+            .bus_pair_messages(&BotId::new("a"), &BotId::new("b"), now)
+            .unwrap(),
         3
     );
     assert_eq!(
-        store.bus_pair_messages(&BotId::new("b"), &BotId::new("a"), now).unwrap(),
+        store
+            .bus_pair_messages(&BotId::new("b"), &BotId::new("a"), now)
+            .unwrap(),
         3
     );
     // The hourly cap counts what each bot sent.
-    assert_eq!(store.bus_bot_hour_messages(&BotId::new("a"), now).unwrap(), 2);
-    assert_eq!(store.bus_bot_hour_messages(&BotId::new("b"), now).unwrap(), 1);
+    assert_eq!(
+        store.bus_bot_hour_messages(&BotId::new("a"), now).unwrap(),
+        2
+    );
+    assert_eq!(
+        store.bus_bot_hour_messages(&BotId::new("b"), now).unwrap(),
+        1
+    );
 
     // Rows outside the current hour do not count: one second before the
     // hour began, and one after `now` (the clock has not reached it yet).
-    store.insert_bus_message(&bus_entry("a", "b", "t-2", 1, 3599)).unwrap();
-    store.insert_bus_message(&bus_entry("a", "b", "t-3", 1, 5000)).unwrap();
+    store
+        .insert_bus_message(&bus_entry("a", "b", "t-2", 1, 3599))
+        .unwrap();
+    store
+        .insert_bus_message(&bus_entry("a", "b", "t-3", 1, 5000))
+        .unwrap();
     assert_eq!(
-        store.bus_pair_messages(&BotId::new("a"), &BotId::new("b"), now).unwrap(),
+        store
+            .bus_pair_messages(&BotId::new("a"), &BotId::new("b"), now)
+            .unwrap(),
         3
     );
-    assert_eq!(store.bus_bot_hour_messages(&BotId::new("a"), now).unwrap(), 2);
+    assert_eq!(
+        store.bus_bot_hour_messages(&BotId::new("a"), now).unwrap(),
+        2
+    );
+}
+
+#[test]
+fn a_busy_database_waits_for_the_write_lock_instead_of_failing_at_once() {
+    let scratch = Scratch::new();
+    let db = scratch.0.join("chepi.db");
+    let store = Store::open(StoreConfig {
+        db_path: db.clone(),
+        state_dir: scratch.0.clone(),
+    })
+    .unwrap();
+    // A second connection holds the write lock: the store's connection
+    // must wait (busy_timeout) rather than error with `database is
+    // locked` at once.
+    let holder = rusqlite::Connection::open(&db).unwrap();
+    holder.pragma_update(None, "journal_mode", "WAL").unwrap();
+    holder.execute("BEGIN IMMEDIATE", []).unwrap();
+    let outcome = store.ping();
+    assert!(
+        outcome.is_ok(),
+        "the busy handler must wait for the lock: {outcome:?}"
+    );
+    holder.execute("ROLLBACK", []).unwrap();
 }

@@ -17,21 +17,21 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Agustin-Prieto/chepi"
-readme = "README.md"
-keywords = ["agent", "orchestrator", "llm", "automation"]
-categories = ["concurrency", "asynchronous"]
 
 [workspace.dependencies]
 # Pinned exactly (design §6, "Dependency risk accepted"): 0.x churn accepted,
 # small migrations budgeted. Step 3 opts chepi-provider into the `openai`
 # and `anthropic` provider features (additive across the workspace).
 strands = { version = "0.1.0", default-features = false }
-tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 futures = "0.3.34"
 serde_json = "1.0.157"
 # chepi-daemon: REST + SSE API and static SPA serving (design §9).
 axum = "0.8.4"
 tower-http = { version = "0.6.11", features = ["fs"] }
+# Structured logging for the daemon binary and its library events.
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Credentials live in the OS keychain (design §8); default features give the
 # secret-service store on Linux and the native stores on macOS/Windows.
 keyring = "4.2.0"

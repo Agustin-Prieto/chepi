@@ -68,9 +68,8 @@ impl Store {
         self.with_conn(|conn| {
             let sql = format!("SELECT {BOT_COLUMNS} FROM bots ORDER BY id");
             let mut stmt = conn.prepare_cached(&sql)?;
-            let rows = stmt.query_map([], |row| {
-                bot_from_row(row).map_err(StoreError::into_sqlite)
-            })?;
+            let rows =
+                stmt.query_map([], |row| bot_from_row(row).map_err(StoreError::into_sqlite))?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(StoreError::from)
         })
@@ -195,7 +194,11 @@ fn computer_from_json(json: &str) -> Result<ComputerSpec, StoreError> {
     let object = value
         .as_object()
         .ok_or_else(|| StoreError::new(format!("invalid computer JSON: {json}")))?;
-    for (key, field) in [("local", "path"), ("container", "image"), ("devbox", "host")] {
+    for (key, field) in [
+        ("local", "path"),
+        ("container", "image"),
+        ("devbox", "host"),
+    ] {
         if let Some(inner) = object.get(key) {
             let value = inner
                 .get(field)
@@ -252,9 +255,7 @@ fn tools_from_json(json: &str) -> Result<Vec<ToolBinding>, StoreError> {
                 Some("ask") => PermissionPolicy::Ask,
                 Some("deny") => PermissionPolicy::Deny,
                 _ => {
-                    return Err(StoreError::new(format!(
-                        "invalid tools JSON: {json}"
-                    )));
+                    return Err(StoreError::new(format!("invalid tools JSON: {json}")));
                 }
             };
             Ok(ToolBinding { tool, policy })

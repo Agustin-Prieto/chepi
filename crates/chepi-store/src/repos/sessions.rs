@@ -47,10 +47,10 @@ impl Store {
     /// trait's `list` requires).
     pub fn kv_list(&self, prefix: &str) -> Result<Vec<String>, StoreError> {
         self.with_conn(|conn| {
-            let sql = format!(
+            let sql =
                 "SELECT key FROM session_kv WHERE key >= ?1 AND substr(key, 1, length(?1)) = ?1 \
                  ORDER BY key"
-            );
+                    .to_string();
             let mut stmt = conn.prepare_cached(&sql)?;
             let rows = stmt.query_map(params![prefix], |row| row.get(0))?;
             rows.collect::<Result<Vec<_>, _>>()

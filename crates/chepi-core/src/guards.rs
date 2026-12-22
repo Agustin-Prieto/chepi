@@ -110,12 +110,7 @@ mod tests {
         }
     }
 
-    fn measurements(
-        depth: u32,
-        turns: u32,
-        pair: u32,
-        hour: u32,
-    ) -> BusMeasurements {
+    fn measurements(depth: u32, turns: u32, pair: u32, hour: u32) -> BusMeasurements {
         BusMeasurements {
             chain_depth: depth,
             thread_turns: turns,
@@ -154,7 +149,10 @@ mod tests {
         let verdict = check(&measurements(0, 40, 0, 0), &limits(3, 40, 10, 30));
         assert_eq!(
             verdict,
-            BusVerdict::Deny(BusDenial::ThreadTurns { turns: 40, limit: 40 })
+            BusVerdict::Deny(BusDenial::ThreadTurns {
+                turns: 40,
+                limit: 40
+            })
         );
         let BusVerdict::Deny(denial) = verdict else {
             panic!("expected a denial");
@@ -167,7 +165,10 @@ mod tests {
         let verdict = check(&measurements(0, 0, 10, 0), &limits(3, 40, 10, 30));
         assert_eq!(
             verdict,
-            BusVerdict::Deny(BusDenial::PairRate { messages: 10, limit: 10 })
+            BusVerdict::Deny(BusDenial::PairRate {
+                messages: 10,
+                limit: 10
+            })
         );
         let BusVerdict::Deny(denial) = verdict else {
             panic!("expected a denial");
@@ -180,7 +181,10 @@ mod tests {
         let verdict = check(&measurements(0, 0, 0, 30), &limits(3, 40, 10, 30));
         assert_eq!(
             verdict,
-            BusVerdict::Deny(BusDenial::HourlyCap { messages: 30, limit: 30 })
+            BusVerdict::Deny(BusDenial::HourlyCap {
+                messages: 30,
+                limit: 30
+            })
         );
         let BusVerdict::Deny(denial) = verdict else {
             panic!("expected a denial");
@@ -201,7 +205,10 @@ mod tests {
         let verdict = check(&measurements(0, 0, 12, 99), &limits(3, 40, 10, 30));
         assert_eq!(
             verdict,
-            BusVerdict::Deny(BusDenial::PairRate { messages: 12, limit: 10 })
+            BusVerdict::Deny(BusDenial::PairRate {
+                messages: 12,
+                limit: 10
+            })
         );
     }
 

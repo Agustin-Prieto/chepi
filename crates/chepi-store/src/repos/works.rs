@@ -86,9 +86,10 @@ impl Store {
     /// Lists full work rows, optionally for one bot, oldest first.
     pub fn list_work_records(&self, bot: Option<&BotId>) -> Result<Vec<WorkRecord>, StoreError> {
         self.with_conn(|conn| {
-            let mut sql = "SELECT id, bot, status, transcript, transcript_lines, created_at, updated_at
+            let mut sql =
+                "SELECT id, bot, status, transcript, transcript_lines, created_at, updated_at
                  FROM works"
-                .to_string();
+                    .to_string();
             let mut filter: Vec<SqlValue> = Vec::new();
             if let Some(bot) = bot {
                 sql.push_str(" WHERE bot = ?");
@@ -96,10 +97,9 @@ impl Store {
             }
             sql.push_str(" ORDER BY id");
             let mut stmt = conn.prepare_cached(&sql)?;
-            let rows = stmt
-                .query_map(params_from_iter(filter), |row| {
-                    work_record_from_row(row).map_err(StoreError::into_sqlite)
-                })?;
+            let rows = stmt.query_map(params_from_iter(filter), |row| {
+                work_record_from_row(row).map_err(StoreError::into_sqlite)
+            })?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(StoreError::from)
         })
@@ -115,10 +115,9 @@ impl Store {
                 "SELECT id, bot, status, transcript, transcript_lines, created_at, updated_at
                  FROM works WHERE status = ?1 ORDER BY id",
             )?;
-            let rows = stmt
-                .query_map(params![status_str(status)], |row| {
-                    work_record_from_row(row).map_err(StoreError::into_sqlite)
-                })?;
+            let rows = stmt.query_map(params![status_str(status)], |row| {
+                work_record_from_row(row).map_err(StoreError::into_sqlite)
+            })?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(StoreError::from)
         })

@@ -58,8 +58,8 @@ pub fn tick(state: &Arc<DaemonState>) -> Result<usize, ApiError> {
             let mut fired_routine = routine;
             fired_routine.last_run = Some(now);
             if let Err(error) = state.store.put_routine(&fired_routine) {
-                eprintln!(
-                    "chepi-daemon: scheduler: could not record last_run for routine {}: {error}",
+                tracing::error!(
+                    "scheduler: could not record last_run for routine {}: {error}",
                     fired_routine.id.as_str()
                 );
                 continue;

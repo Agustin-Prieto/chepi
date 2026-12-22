@@ -5,8 +5,8 @@
 use chepi_core::domain::Usage;
 use chepi_core::ids::{BotId, ChatSessionId, WorkId};
 
-use rusqlite::types::Value as SqlValue;
 use rusqlite::params_from_iter;
+use rusqlite::types::Value as SqlValue;
 
 use crate::error::StoreError;
 use crate::store::Store;
@@ -33,7 +33,9 @@ impl MessageOrigin {
             "chat" => Ok(MessageOrigin::Chat),
             "routine" => Ok(MessageOrigin::Routine),
             "work" => Ok(MessageOrigin::Work),
-            other => Err(StoreError::new(format!("unknown message origin \"{other}\""))),
+            other => Err(StoreError::new(format!(
+                "unknown message origin \"{other}\""
+            ))),
         }
     }
 }
@@ -126,9 +128,7 @@ impl Store {
     }
 }
 
-fn message_from_row(
-    row: &rusqlite::Row<'_>,
-) -> Result<MessageRecord, StoreError> {
+fn message_from_row(row: &rusqlite::Row<'_>) -> Result<MessageRecord, StoreError> {
     let bot: String = row.get(1)?;
     let chat: Option<String> = row.get(2)?;
     let origin: String = row.get(3)?;

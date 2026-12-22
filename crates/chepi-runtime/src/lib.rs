@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use chepi_core::domain::{Bot, Decision, Question};
 
-pub use engine::{build_agent, RuntimeDeps, SessionPersistence, StrandsRuntime};
+pub use engine::{RuntimeDeps, SessionPersistence, StrandsRuntime, build_agent};
 
 /// Where progress events go (a `Vec` in tests, a channel in the daemon).
 pub type EventSink = Arc<dyn Fn(chepi_port::events::RuntimeEvent) + Send + Sync>;
@@ -63,10 +63,10 @@ pub struct BusAck {
 pub type BusSink = Arc<dyn Fn(BusRequest) -> Result<BusAck, String> + Send + Sync>;
 
 /// The other end of the questions: the human's decisions, in order.
-pub type DecisionSource =
-    Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Decision>>>;
+pub type DecisionSource = Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Decision>>>;
 /// The clock for audit timestamps (the core has none; the caller passes one).
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 /// The model seam: tests inject a [`strands::testing::MockModel`] factory,
 /// the provider step injects real Models (design §6, provider.rs).
-pub type ModelSeam = Arc<dyn Fn(&Bot) -> strands::Result<Arc<dyn strands::models::Model>> + Send + Sync>;
+pub type ModelSeam =
+    Arc<dyn Fn(&Bot) -> strands::Result<Arc<dyn strands::models::Model>> + Send + Sync>;

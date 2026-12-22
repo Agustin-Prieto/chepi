@@ -46,7 +46,10 @@ impl Transcripts {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        let mut file = fs::OpenOptions::new().create(true).append(true).open(&path)?;
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
         let line = serde_json::to_string(value)?;
         writeln!(file, "{line}")?;
         Ok(())
@@ -85,6 +88,8 @@ fn check_id(work_id: &WorkId) -> Result<(), StoreError> {
     if valid {
         Ok(())
     } else {
-        Err(StoreError::new(format!("invalid work id \"{id}\" for a transcript path")))
+        Err(StoreError::new(format!(
+            "invalid work id \"{id}\" for a transcript path"
+        )))
     }
 }

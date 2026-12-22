@@ -36,9 +36,8 @@ impl DaemonConfig {
                     .to_string(),
             );
         }
-        let ui_dist = env_path("CHEPI_UI_DIST").unwrap_or_else(|| {
-            PathBuf::from("crates/chepi-daemon/ui/dist")
-        });
+        let ui_dist = env_path("CHEPI_UI_DIST")
+            .unwrap_or_else(|| PathBuf::from("crates/chepi-daemon/ui/dist"));
         let addr = env::var("CHEPI_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".to_string());
         Ok(Self {
             state_dir,
@@ -51,7 +50,10 @@ impl DaemonConfig {
 }
 
 fn env_path(name: &str) -> Option<PathBuf> {
-    env::var(name).ok().filter(|value| !value.is_empty()).map(PathBuf::from)
+    env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 /// The design default: `~/.local/state/chepi` (§7).

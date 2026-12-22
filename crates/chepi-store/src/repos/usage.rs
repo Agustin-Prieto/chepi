@@ -143,12 +143,14 @@ impl Store {
             } else {
                 format!(" WHERE {}", clauses.join(" AND "))
             };
-            let sql = format!(
-                "SELECT bot, COUNT(*) FROM runs{where_sql} GROUP BY bot ORDER BY bot"
-            );
+            let sql =
+                format!("SELECT bot, COUNT(*) FROM runs{where_sql} GROUP BY bot ORDER BY bot");
             let mut stmt = conn.prepare_cached(&sql)?;
             let rows = stmt.query_map(params_from_iter(filter), |row| {
-                Ok((BotId::new(row.get::<_, String>(0)?), row.get::<_, i64>(1)? as u64))
+                Ok((
+                    BotId::new(row.get::<_, String>(0)?),
+                    row.get::<_, i64>(1)? as u64,
+                ))
             })?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(StoreError::from)

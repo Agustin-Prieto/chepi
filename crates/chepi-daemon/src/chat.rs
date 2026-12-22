@@ -9,14 +9,19 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use chepi_core::domain::{AuditEntry, Bot, ChatSession, Decision, Question, Usage, Work, WorkStatus};
+use chepi_core::domain::{
+    AuditEntry, Bot, ChatSession, Decision, Question, Usage, Work, WorkStatus,
+};
 use chepi_core::ids::{BotId, ChatSessionId, WorkId};
 use chepi_port::events::RuntimeEvent;
 use chepi_runtime::{
     AuditSink, BusRequest, BusSink, DecisionSource, EventSink, QuestionSink, RuntimeDeps,
     SessionPersistence, StrandsRuntime,
 };
-use chepi_store::repos::{AuditRecord, MessageOrigin, MessageRecord, MessageRole, RunRecord, UsageEntry};use serde_json::json;
+use chepi_store::repos::{
+    AuditRecord, MessageOrigin, MessageRecord, MessageRole, RunRecord, UsageEntry,
+};
+use serde_json::json;
 
 use crate::error::ApiError;
 use crate::state::DaemonState;
@@ -105,10 +110,16 @@ pub fn start_work_run(
     origin: RunOrigin,
 ) -> Result<ChatStart, ApiError> {
     if !bot.enabled {
-        return Err(ApiError::conflict(format!("bot \"{}\" is disabled", bot.id)));
+        return Err(ApiError::conflict(format!(
+            "bot \"{}\" is disabled",
+            bot.id
+        )));
     }
     if bot.brain.is_none() {
-        return Err(ApiError::conflict(format!("bot \"{}\" has no brain", bot.id)));
+        return Err(ApiError::conflict(format!(
+            "bot \"{}\" has no brain",
+            bot.id
+        )));
     }
     if state
         .store
@@ -157,9 +168,10 @@ pub fn start_work_run(
     state
         .store
         .append_transcript(&work.id, &json!({"type": "work.started", "at": now}), now)?;
-    state
-        .hub
-        .send("work.started", work_payload(&origin, bot.id.as_str(), work.id.as_str()));
+    state.hub.send(
+        "work.started",
+        work_payload(&origin, bot.id.as_str(), work.id.as_str()),
+    );
     state.hub.send(
         "bot.status",
         json!({"id": bot.id.as_str(), "enabled": true, "status": "running"}),
@@ -270,9 +282,7 @@ async fn run(
                         cost_micros: 0,
                         at_secs: now,
                     }) {
-                        eprintln!(
-                            "chepi-daemon: could not record the call usage: {error}"
-                        );
+                        tracing::error!("could not record the call usage: {error}");
                     }
                     persist(
                         &state,
@@ -310,8 +320,8 @@ async fn run(
                 // broadcasting it would wedge the loop forever on a
                 // question the API 404s. Deny instead so the loop keeps
                 // moving and the run finishes.
-                eprintln!(
-                    "chepi-daemon: could not persist question {id}: {error}; denying the tool call to keep the loop moving"
+                tracing::error!(
+                    "could not persist question {id}: {error}; denying the tool call to keep the loop moving"
                 );
                 let _ = sender.send(Decision::Deny);
                 return;
@@ -357,7 +367,7 @@ async fn run(
                 outcome: entry.outcome,
             };
             if let Err(error) = state.store.insert_audit(&record) {
-                eprintln!("chepi-daemon: could not write audit row: {error}");
+                tracing::error!("could not write audit row: {error}");
             }
         })
     };
@@ -374,7 +384,7 @@ async fn run(
     let computer = match (state.computers)(&bot) {
         Ok(computer) => computer,
         Err(reason) => {
-            let usage = usage_total.lock().unwrap().clone();
+            let usage = *usage_total.lock().unwrap();
             return fail_run(&state, &bot, &work, started, usage, reason, origin).await;
         }
     };
@@ -402,11 +412,11 @@ async fn run(
     let outcome = match runtime.execute(&work, &content).await {
         Ok(result) => result,
         Err(error) => {
-            let usage = usage_total.lock().unwrap().clone();
+            let usage = *usage_total.lock().unwrap();
             return fail_run(&state, &bot, &work, started, usage, error.message, origin).await;
         }
     };
-    let usage = usage_total.lock().unwrap().clone();
+    let usage = *usage_total.lock().unwrap();
     finish_run(&state, &bot, &work, &chat, started, usage, outcome, origin).await;
     Ok(streamed.lock().unwrap().clone())
 }
@@ -435,26 +445,33 @@ async fn fail_run(
         origin: Some(origin.as_str().to_string()),
         model: bot.brain.as_ref().map(|brain| brain.model.clone()),
     });
-    let _ = state.store.set_work_status(&work.id, WorkStatus::Failed, now);
+    let _ = state
+        .store
+        .set_work_status(&work.id, WorkStatus::Failed, now);
     let _ = state.store.append_transcript(
         &work.id,
         &json!({"type": "work.finished", "status": "failed", "text": text, "at": now}),
         now,
     );
-    state.decisions.lock().unwrap().retain(|_, pending| pending.work != work.id);
-    state.hub.send(
-        "work.finished",
-        {
-            let mut payload = work_payload(&origin, bot.id.as_str(), work.id.as_str());
-            payload["result"] = json!({"text": text, "status": "failed", "usage": crate::dto::usage_json(&usage)});
-            payload
-        },
-    );
+    state
+        .decisions
+        .lock()
+        .unwrap()
+        .retain(|_, pending| pending.work != work.id);
+    state.hub.send("work.finished", {
+        let mut payload = work_payload(&origin, bot.id.as_str(), work.id.as_str());
+        payload["result"] =
+            json!({"text": text, "status": "failed", "usage": crate::dto::usage_json(&usage)});
+        payload
+    });
     send_bot_status(state, bot, now);
     Err(reason)
 }
 
 /// The run finished: ledger rows, timeline row, chat turn, statuses, SSE.
+/// The parameter list mirrors `fail_run`'s: one struct here would be used by
+/// exactly two call sites (see the package-3 refactor).
+#[allow(clippy::too_many_arguments)]
 async fn finish_run(
     state: &Arc<DaemonState>,
     bot: &Bot,
@@ -493,7 +510,7 @@ async fn finish_run(
         })
         .map(|id| id.to_string())
         .unwrap_or_else(|error| {
-            eprintln!("chepi-daemon: could not append the reply row: {error}");
+            tracing::error!("could not append the reply row: {error}");
             String::new()
         });
     // Only a chat turns the bot's persistent session; a routine's own
@@ -518,17 +535,19 @@ async fn finish_run(
             "message": {"id": message_id, "content": result, "role": "assistant"},
         }),
     );
-    state.hub.send(
-        "work.finished",
-        {
-            let mut payload = work_payload(&origin, bot.id.as_str(), work.id.as_str());
-            payload["result"] = json!({"text": result, "status": "done", "usage": crate::dto::usage_json(&usage)});
-            payload
-        },
-    );
+    state.hub.send("work.finished", {
+        let mut payload = work_payload(&origin, bot.id.as_str(), work.id.as_str());
+        payload["result"] =
+            json!({"text": result, "status": "done", "usage": crate::dto::usage_json(&usage)});
+        payload
+    });
     send_usage_updated(state, now);
     send_bot_status(state, bot, now);
-    state.decisions.lock().unwrap().retain(|_, pending| pending.work != work.id);
+    state
+        .decisions
+        .lock()
+        .unwrap()
+        .retain(|_, pending| pending.work != work.id);
 }
 
 /// The post-answer event: today's totals after a run (§9 usage.updated).
@@ -544,7 +563,7 @@ pub fn send_usage_updated(state: &Arc<DaemonState>, now: u64) {
             json!({"usage": crate::dto::usage_today_json(&totals, &entries, &run_counts, false)}),
         ),
         (error, _, _) => {
-            eprintln!("chepi-daemon: could not aggregate usage: {:?}", error.err())
+            tracing::error!("could not aggregate usage: {:?}", error.err());
         }
     }
 }
@@ -590,21 +609,23 @@ pub fn answer_question(
             "question \"{question_id}\" is already answered"
         )));
     }
-    state
-        .store
-        .answer_question(&chepi_core::ids::QuestionId::new(question_id), decision, now)?;
+    state.store.answer_question(
+        &chepi_core::ids::QuestionId::new(question_id),
+        decision,
+        now,
+    )?;
     // "Always allow for this bot" maps to HITL trust (design §6): the bot
     // now trusts that tool — its binding policy becomes `auto`, persisted
     // so later runs (and bot settings) see it. AllowOnce and Deny leave
     // the policy untouched.
-    if decision == Decision::AllowAlways {
-        if let Err(error) = persist_tool_trust(&state, &record.question.bot, &record.question.tool) {
-            // Best-effort: the loop still resumes on the decision.
-            eprintln!(
-                "chepi-daemon: could not persist the tool trust for bot {}: {error}",
-                record.question.bot.as_str()
-            );
-        }
+    if decision == Decision::AllowAlways
+        && let Err(error) = persist_tool_trust(state, &record.question.bot, &record.question.tool)
+    {
+        // Best-effort: the loop still resumes on the decision.
+        tracing::error!(
+            "could not persist the tool trust for bot {}: {error}",
+            record.question.bot.as_str()
+        );
     }
     state.hub.send(
         "question.answered",
@@ -654,11 +675,7 @@ fn persist_tool_trust(
 
 /// The bot's chat session: one persistent conversation per bot, created
 /// on first use («its mind», §5).
-fn ensure_chat(
-    store: &chepi_store::Store,
-    bot: &BotId,
-    now: u64,
-) -> Result<ChatSession, ApiError> {
+fn ensure_chat(store: &chepi_store::Store, bot: &BotId, now: u64) -> Result<ChatSession, ApiError> {
     let id = ChatSessionId::new(format!("chat-{}", bot.as_str()));
     match store.get_chat(&id)? {
         Some(chat) => Ok(chat),
@@ -695,6 +712,6 @@ fn persist_and_send(
 
 fn persist(state: &Arc<DaemonState>, work: &WorkId, now: u64, value: serde_json::Value) {
     if let Err(error) = state.store.append_transcript(work, &value, now) {
-        eprintln!("chepi-daemon: could not append to the transcript: {error}");
+        tracing::error!("could not append to the transcript: {error}");
     }
 }

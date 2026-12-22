@@ -21,9 +21,12 @@ pub fn sweep_stale_running_works(state: &Arc<DaemonState>) -> Result<usize, ApiE
     let stale = state.store.running_works()?;
     let now = (state.clock)();
     for work in &stale {
-        if let Err(error) = state.store.set_work_status(&work.id, WorkStatus::Failed, now) {
-            eprintln!(
-                "chepi-daemon: startup sweep: could not fail work {}: {error}",
+        if let Err(error) = state
+            .store
+            .set_work_status(&work.id, WorkStatus::Failed, now)
+        {
+            tracing::error!(
+                "startup sweep: could not fail work {}: {error}",
                 work.id.as_str()
             );
             continue;
@@ -36,13 +39,13 @@ pub fn sweep_stale_running_works(state: &Arc<DaemonState>) -> Result<usize, ApiE
             computer: None,
             outcome: AuditOutcome::Error,
         }) {
-            eprintln!(
-                "chepi-daemon: startup sweep: could not audit work {}: {error}",
+            tracing::error!(
+                "startup sweep: could not audit work {}: {error}",
                 work.id.as_str()
             );
         }
-        eprintln!(
-            "chepi-daemon: startup sweep: work {} left running by a previous daemon; marked failed",
+        tracing::warn!(
+            "startup sweep: work {} left running by a previous daemon; marked failed",
             work.id.as_str()
         );
     }

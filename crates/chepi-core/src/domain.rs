@@ -5,9 +5,7 @@
 
 use std::path::PathBuf;
 
-use crate::ids::{
-    BotId, CatervaId, ChatSessionId, ConnectionId, QuestionId, RoutineId, WorkId,
-};
+use crate::ids::{BotId, CatervaId, ChatSessionId, ConnectionId, QuestionId, RoutineId, WorkId};
 
 /// A personal agent: persona + brain + runtime + computer + tools + peers.
 /// (`Eq` was dropped when brains gained float params — `PartialEq` still
@@ -81,9 +79,7 @@ pub enum ConnectionKind {
     OpenRouter,
     /// Any OpenAI-compatible endpoint at `base_url` (Nan, if it is one,
     /// enters here with zero new code).
-    OpenAiCompatible {
-        base_url: String,
-    },
+    OpenAiCompatible { base_url: String },
     /// The Anthropic API.
     Anthropic,
     /// A provider no shipped adapter covers yet (Google, a runtime, …).
@@ -321,10 +317,7 @@ mod tests {
             BotStatus::Idle
         );
         // This bot's finished work does not count.
-        assert_eq!(
-            bot.status(&[work("b1", WorkStatus::Done)]),
-            BotStatus::Idle
-        );
+        assert_eq!(bot.status(&[work("b1", WorkStatus::Done)]), BotStatus::Idle);
     }
 
     #[test]

@@ -23,29 +23,28 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use chepi_core::domain::{
-    Bot, Brain, BrainParams, ConnectionKind, ProviderConnection, RuntimeKind, Work,
-    WorkStatus,
+    Bot, Brain, BrainParams, ConnectionKind, ProviderConnection, RuntimeKind, Work, WorkStatus,
 };
 use chepi_core::ids::{BotId, ConnectionId, WorkId};
 use chepi_port::computer::Computer;
 use chepi_port::fakes::FakeComputer;
 use chepi_port::keys::{FileKeySource, KeySource};
-use chepi_provider::provider::{key_services, ProviderModels};
+use chepi_provider::provider::{ProviderModels, key_services};
 use chepi_runtime::{RuntimeDeps, StrandsRuntime};
 
 #[ignore = "needs a real key file at ~/.local/state/chepi/keys/openai-compatible/<account> (0600)"]
 #[tokio::test]
 async fn an_openai_compatible_endpoint_holds_a_two_turn_conversation() {
-    let base_url =
-        std::env::var("CHEPI_LIVE_BASE_URL").unwrap_or_else(|_| "https://api.nan.builders/v1".into());
+    let base_url = std::env::var("CHEPI_LIVE_BASE_URL")
+        .unwrap_or_else(|_| "https://api.nan.builders/v1".into());
     let model = std::env::var("CHEPI_LIVE_MODEL").unwrap_or_else(|_| "glm5.3-flash".into());
     let account = std::env::var("CHEPI_LIVE_ACCOUNT").unwrap_or_else(|_| "default".into());
 
     // Skip clearly when there is no key file: not a failure, the key simply
     // is not installed on this machine.
-    let keys = FileKeySource::new(PathBuf::from(
-        std::env::var("HOME").expect("HOME"),
-    ).join(".local/state/chepi/keys"));
+    let keys = FileKeySource::new(
+        PathBuf::from(std::env::var("HOME").expect("HOME")).join(".local/state/chepi/keys"),
+    );
     if keys.get(key_services::OPENAI_COMPATIBLE, &account).is_err() {
         eprintln!(
             "skipping live test: no key for service \"{}\", account \"{account}\" \
@@ -58,7 +57,9 @@ async fn an_openai_compatible_endpoint_holds_a_two_turn_conversation() {
 
     let connection = ProviderConnection {
         id: ConnectionId::new("live"),
-        kind: ConnectionKind::OpenAiCompatible { base_url: base_url.clone() },
+        kind: ConnectionKind::OpenAiCompatible {
+            base_url: base_url.clone(),
+        },
         label: "Live endpoint".to_string(),
         account: account.clone(),
     };
@@ -97,7 +98,10 @@ async fn an_openai_compatible_endpoint_holds_a_two_turn_conversation() {
     // Two turns, each with a non-empty real reply.
     let first = runtime.execute(&work, "Say the word: ping.").await.unwrap();
     assert!(!first.trim().is_empty(), "turn 1 reply was empty");
-    let second = runtime.execute(&work, "And now the word: pong.").await.unwrap();
+    let second = runtime
+        .execute(&work, "And now the word: pong.")
+        .await
+        .unwrap();
     assert!(!second.trim().is_empty(), "turn 2 reply was empty");
     println!("turn 1: {first}\nturn 2: {second}");
 }

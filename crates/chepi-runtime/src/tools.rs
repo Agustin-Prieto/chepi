@@ -109,10 +109,10 @@ mod tests {
 
     use futures::StreamExt;
     use serde_json::json;
+    use strands::ToolUse;
+    use strands::testing::tool_context;
     use strands::tools::{Tool, ToolOutcome, ToolStreamItem};
     use strands::types::{ToolResultBlock, ToolResultContent};
-    use strands::testing::tool_context;
-    use strands::ToolUse;
 
     use chepi_port::computer::ExecOutcome;
     use chepi_port::fakes::FakeComputer;
@@ -211,11 +211,7 @@ mod tests {
         });
         let fake = Arc::new(fake);
         let tools = Arc::new(ComputerTools::new(fake.clone()));
-        let result = run(
-            tools.exec_tool(),
-            json!({"command": ["echo", "hi"]}),
-        )
-        .await;
+        let result = run(tools.exec_tool(), json!({"command": ["echo", "hi"]})).await;
         let text = result_text(&result);
         assert!(text.contains("exit code 3"), "text: {text}");
         assert!(text.contains("stdout: out"), "text: {text}");
@@ -282,9 +278,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_bus_denial_is_a_tool_error_the_model_sees() {
-        let sink: BusSink = Arc::new(|_| {
-            Err("bus message denied: chain depth limit reached (3 of 3)".to_string())
-        });
+        let sink: BusSink =
+            Arc::new(|_| Err("bus message denied: chain depth limit reached (3 of 3)".to_string()));
         let tools = Arc::new(BusTools::new(sink));
 
         let result = run(tools.send_to_bot_tool(), json!({"to": "b", "text": "hi"})).await;

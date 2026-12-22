@@ -5,9 +5,11 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use strands::models::anthropic::{AnthropicModel, AnthropicModelOptions};
-use strands::models::openai::{ApiKey, OpenAIApi, OpenAIClientConfig, OpenAIModel, OpenAIModelOptions};
 use strands::models::Model;
+use strands::models::anthropic::{AnthropicModel, AnthropicModelOptions};
+use strands::models::openai::{
+    ApiKey, OpenAIApi, OpenAIClientConfig, OpenAIModel, OpenAIModelOptions,
+};
 
 use chepi_core::domain::{Bot, Brain, ConnectionKind, ProviderConnection};
 use chepi_core::ids::ConnectionId;
@@ -73,11 +75,7 @@ fn openai_model(base_url: &str, brain: &Brain, key: &str) -> strands::Result<Ope
         .maybe_temperature(brain.params.temperature)
         .maybe_max_tokens(brain.params.max_tokens);
     let options = builder
-        .client_config(
-            OpenAIClientConfig::builder()
-                .base_url(base_url)
-                .build(),
-        )
+        .client_config(OpenAIClientConfig::builder().base_url(base_url).build())
         .build_options();
     OpenAIModel::new(options)
 }
@@ -119,9 +117,10 @@ impl ProviderModels {
         let connections = Arc::new(self.connections);
         let keys = self.keys;
         Arc::new(move |bot: &Bot| {
-            let brain = bot.brain.as_ref().ok_or_else(|| {
-                strands::Error::other(format!("bot \"{}\" has no brain", bot.id))
-            })?;
+            let brain = bot
+                .brain
+                .as_ref()
+                .ok_or_else(|| strands::Error::other(format!("bot \"{}\" has no brain", bot.id)))?;
             let connection = connections.get(&brain.connection).ok_or_else(|| {
                 strands::Error::other(format!(
                     "unknown provider connection \"{}\" for bot \"{}\"",
@@ -163,8 +162,7 @@ mod tests {
     #[test]
     fn openrouter_builds_a_chat_model_with_the_brains_params() {
         let keys = FakeKeySource::new().with_key("openrouter", "default", "sk-or-test");
-        let model =
-            build_model(&connection(ConnectionKind::OpenRouter), &brain(), &keys).unwrap();
+        let model = build_model(&connection(ConnectionKind::OpenRouter), &brain(), &keys).unwrap();
         let config = model.get_config();
         assert_eq!(config.model_id.as_deref(), Some("openai/gpt-oss-120b"));
         assert_eq!(config.max_tokens, Some(512));

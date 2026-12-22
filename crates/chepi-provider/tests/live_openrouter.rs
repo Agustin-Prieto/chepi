@@ -26,7 +26,7 @@ use chepi_core::ids::{BotId, ConnectionId, WorkId};
 use chepi_port::computer::Computer;
 use chepi_port::fakes::FakeComputer;
 use chepi_port::keys::{KeySource, KeyringKeySource};
-use chepi_provider::provider::{key_services, ProviderModels};
+use chepi_provider::provider::{ProviderModels, key_services};
 use chepi_runtime::{RuntimeDeps, StrandsRuntime};
 
 #[ignore = "needs a real OpenRouter key in the OS keychain (service \"openrouter\")"]
@@ -90,7 +90,10 @@ async fn openrouter_holds_a_two_turn_conversation() {
     // Two turns, each with a non-empty real reply.
     let first = runtime.execute(&work, "Say the word: ping.").await.unwrap();
     assert!(!first.trim().is_empty(), "turn 1 reply was empty");
-    let second = runtime.execute(&work, "And now the word: pong.").await.unwrap();
+    let second = runtime
+        .execute(&work, "And now the word: pong.")
+        .await
+        .unwrap();
     assert!(!second.trim().is_empty(), "turn 2 reply was empty");
     println!("turn 1: {first}\nturn 2: {second}");
 }

@@ -24,13 +24,22 @@ use chepi_core::domain::{
 use chepi_core::ids::{BotId, CatervaId, ConnectionId, WorkId};
 
 pub fn router(state: Arc<DaemonState>, ui_dist: &std::path::Path) -> Router {
+    // Unauthenticated liveness: systemd or a monitor asks whether the
+    // daemon and its store answer (no token so it leaks nothing but
+    // version and reachability).
+    let health = Router::new()
+        .route("/api/health", get(get_health))
+        .with_state(state.clone());
     let api = Router::new()
         .route("/api/state", get(get_state))
         .route("/api/bots", post(post_bot))
         .route("/api/bots/{id}", patch(patch_bot))
         .route("/api/bots/{id}/chat", post(post_chat))
         .route("/api/questions/{id}/answer", post(post_answer))
-        .route("/api/connections", get(get_connections).post(post_connection))
+        .route(
+            "/api/connections",
+            get(get_connections).post(post_connection),
+        )
         .route("/api/connections/{id}/test", post(post_connection_test))
         .route("/api/works", get(get_works))
         .route("/api/works/{id}", get(get_work))
@@ -49,8 +58,31 @@ pub fn router(state: Arc<DaemonState>, ui_dist: &std::path::Path) -> Router {
     // owns every non-API path.
     let static_files = ServeDir::new(ui_dist).fallback(ServeFile::new(ui_dist.join("index.html")));
     Router::new()
+        .merge(health)
         .merge(api)
         .fallback_service(axum::routing::get_service(static_files))
+}
+
+// ── GET /api/health ─────────────────────────────────────────
+
+/// Liveness + store reachability, unauthenticated (monitoring only).
+async fn get_health(State(state): State<Arc<DaemonState>>) -> Response {
+    let db_ok = state.store.ping().is_ok();
+    let status = if db_ok { "ok" } else { "degraded" };
+    let code = if db_ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        code,
+        Json(json!({
+            "status": status,
+            "version": env!("CARGO_PKG_VERSION"),
+            "db": if db_ok { "ok" } else { "error" },
+        })),
+    )
+        .into_response()
 }
 
 // ── GET /api/state ──────────────────────────────────────────
@@ -76,7 +108,11 @@ async fn get_state(State(state): State<Arc<DaemonState>>) -> Result<Response, Ap
         .iter()
         .map(|bot| {
             let status = bot.status(&running);
-            dto::bot_json(bot, membership.get(&bot.id).map(String::as_str).unwrap_or(""), status)
+            dto::bot_json(
+                bot,
+                membership.get(&bot.id).map(String::as_str).unwrap_or(""),
+                status,
+            )
         })
         .collect();
     let catervas_json: Vec<Value> = catervas.iter().map(dto::caterva_json).collect();
@@ -161,10 +197,10 @@ async fn patch_bot(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     let mut bot = require_bot(&state, &id)?;
-    if let Some(name) = body.get("name").and_then(Value::as_str) {
-        if !name.trim().is_empty() {
-            bot.name = name.trim().to_string();
-        }
+    if let Some(name) = body.get("name").and_then(Value::as_str)
+        && !name.trim().is_empty()
+    {
+        bot.name = name.trim().to_string();
     }
     if let Some(color) = body.get("color").and_then(Value::as_str) {
         bot.color = color.to_string();
@@ -209,9 +245,10 @@ async fn patch_bot(
 }
 
 fn require_bot(state: &Arc<DaemonState>, id: &str) -> Result<Bot, ApiError> {
-    state.store.get_bot(&BotId::new(id))?.ok_or_else(|| {
-        ApiError::not_found(format!("no bot \"{id}\""))
-    })
+    state
+        .store
+        .get_bot(&BotId::new(id))?
+        .ok_or_else(|| ApiError::not_found(format!("no bot \"{id}\"")))
 }
 
 /// The brain from a bot payload: both provider and model, or none.
@@ -349,9 +386,7 @@ async fn post_chat(
         )
             .into_response()),
         Ok(Err(reason)) => Err(ApiError::internal(reason)),
-        Err(_) => Err(ApiError::internal(
-            "the chat run ended without a result",
-        )),
+        Err(_) => Err(ApiError::internal("the chat run ended without a result")),
     }
 }
 
@@ -396,10 +431,10 @@ async fn get_routines(
     let filter = params.get("bot").filter(|bot| !bot.is_empty());
     let mut routines = Vec::new();
     for bot in state.store.list_bots()? {
-        if let Some(bot_id) = filter {
-            if bot.id.as_str() != bot_id {
-                continue;
-            }
+        if let Some(bot_id) = filter
+            && bot.id.as_str() != bot_id
+        {
+            continue;
         }
         routines.extend(state.store.list_routines(&bot.id)?);
     }
@@ -427,12 +462,11 @@ async fn post_routine(
         .trim()
         .to_string();
     if label.is_empty() {
-        return Err(ApiError::bad_request("a routine needs a non-empty \"label\""));
+        return Err(ApiError::bad_request(
+            "a routine needs a non-empty \"label\"",
+        ));
     }
-    let every_secs = body
-        .get("every_secs")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let every_secs = body.get("every_secs").and_then(Value::as_u64).unwrap_or(0);
     if every_secs == 0 {
         return Err(ApiError::bad_request(
             "\"every_secs\" must be a number of seconds greater than zero",
@@ -463,9 +497,9 @@ async fn patch_routine(
 ) -> Result<Response, ApiError> {
     let mut routine = require_routine(&state, &id)?;
     if let Some(value) = body.get("enabled") {
-        let enabled = value.as_bool().ok_or_else(|| {
-            ApiError::bad_request("\"enabled\" must be a boolean")
-        })?;
+        let enabled = value
+            .as_bool()
+            .ok_or_else(|| ApiError::bad_request("\"enabled\" must be a boolean"))?;
         routine.enabled = enabled;
     }
     if let Some(value) = body.get("label") {
@@ -482,9 +516,7 @@ async fn patch_routine(
     }
     if let Some(value) = body.get("every_secs") {
         let secs = value.as_u64().ok_or_else(|| {
-            ApiError::bad_request(
-                "\"every_secs\" must be a number of seconds greater than zero",
-            )
+            ApiError::bad_request("\"every_secs\" must be a number of seconds greater than zero")
         })?;
         if secs == 0 {
             return Err(ApiError::bad_request(
@@ -519,7 +551,7 @@ fn models_per_connection(
     for bot in state.store.list_bots()? {
         if let Some(brain) = bot.brain {
             let slot = models.entry(brain.connection).or_default();
-            if !slot.iter().any(|model| *model == brain.model) {
+            if !slot.contains(&brain.model) {
                 slot.push(brain.model);
             }
         }
@@ -557,7 +589,11 @@ async fn post_connection(
         .and_then(Value::as_str)
         .unwrap_or(&kind_value)
         .to_string();
-    let id = match body.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+    let id = match body
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    {
         Some(id) => id.to_string(),
         None => dto::slug(&label),
     };
@@ -604,7 +640,11 @@ async fn post_connection(
     };
     // The key, when the payload carries one, goes straight to the key
     // source — never into the database, never into a response (§8).
-    if let Some(key) = body.get("key").and_then(Value::as_str).filter(|k| !k.is_empty()) {
+    if let Some(key) = body
+        .get("key")
+        .and_then(Value::as_str)
+        .filter(|k| !k.is_empty())
+    {
         let service = key_service(&connection.kind);
         state
             .keys
@@ -623,7 +663,9 @@ async fn post_connection(
 fn key_service(kind: &ConnectionKind) -> &'static str {
     match kind {
         ConnectionKind::OpenRouter => chepi_provider::provider::key_services::OPENROUTER,
-        ConnectionKind::OpenAiCompatible { .. } => chepi_provider::provider::key_services::OPENAI_COMPATIBLE,
+        ConnectionKind::OpenAiCompatible { .. } => {
+            chepi_provider::provider::key_services::OPENAI_COMPATIBLE
+        }
         ConnectionKind::Anthropic => chepi_provider::provider::key_services::ANTHROPIC,
         ConnectionKind::Unmapped(_) => "unmapped",
     }
@@ -642,7 +684,11 @@ async fn post_connection_test(
     let model = (!body.is_empty())
         .then(|| serde_json::from_slice::<Value>(&body).ok())
         .flatten()
-        .and_then(|body| body.get("model").and_then(Value::as_str).map(str::to_string));
+        .and_then(|body| {
+            body.get("model")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        });
     let outcome = (state.connection_test)(&id, model).await;
     Ok((StatusCode::OK, Json(test_json(outcome))).into_response())
 }
@@ -663,9 +709,13 @@ async fn get_works(
 ) -> Result<Response, ApiError> {
     let works = match params.get("status").map(String::as_str) {
         None | Some("") => state.store.list_work_records(None)?,
-        Some("running") => state.store.list_work_records_by_status(WorkStatus::Running)?,
+        Some("running") => state
+            .store
+            .list_work_records_by_status(WorkStatus::Running)?,
         Some("done") => state.store.list_work_records_by_status(WorkStatus::Done)?,
-        Some("failed") => state.store.list_work_records_by_status(WorkStatus::Failed)?,
+        Some("failed") => state
+            .store
+            .list_work_records_by_status(WorkStatus::Failed)?,
         Some(other) => {
             return Err(ApiError::bad_request(format!(
                 "\"status\" must be running, done or failed, got {other:?}"

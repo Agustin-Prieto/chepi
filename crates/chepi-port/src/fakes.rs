@@ -53,13 +53,11 @@ impl Provider for FakeProvider {
                 reply.clone()
             }
             // Script exhausted: repeat the last reply, if any.
-            None if !self.replies.is_empty() => {
-                self.replies[self.replies.len() - 1].clone()
-            }
+            None if !self.replies.is_empty() => self.replies[self.replies.len() - 1].clone(),
             None => {
                 return Err(ProviderError {
                     message: "fake provider has no scripted reply".to_string(),
-                })
+                });
             }
         };
         Ok(ProviderReply { text: reply })
@@ -117,7 +115,10 @@ impl FakeComputer {
 
     /// The commands that were run, in order, for test assertions.
     pub fn commands(&self) -> Vec<Vec<String>> {
-        self.commands.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.commands
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Seed the in-memory filesystem (test setup, not the port).
@@ -178,7 +179,9 @@ pub struct FakeIngress {
 
 impl FakeIngress {
     pub fn with_token(token: impl Into<String>) -> Self {
-        Self { token: token.into() }
+        Self {
+            token: token.into(),
+        }
     }
 }
 
@@ -244,10 +247,7 @@ impl FakeKeySource {
         self.keys
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                (service.to_string(), account.to_string()),
-                key.to_string(),
-            );
+            .insert((service.to_string(), account.to_string()), key.to_string());
         self
     }
 
@@ -283,10 +283,7 @@ impl KeySource for FakeKeySource {
         self.keys
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(
-                (service.to_string(), account.to_string()),
-                key.to_string(),
-            );
+            .insert((service.to_string(), account.to_string()), key.to_string());
         Ok(())
     }
 }
@@ -378,17 +375,20 @@ mod tests {
             .expect("fake write works");
         assert_eq!(computer.read_file("out.md").unwrap(), "written");
 
-        let outcome = computer.exec(&["ls".to_string(), "-l".to_string()]).unwrap();
+        let outcome = computer
+            .exec(&["ls".to_string(), "-l".to_string()])
+            .unwrap();
         assert_eq!(outcome.exit_code, 3);
-        assert_eq!(fake.commands(), vec![vec!["ls".to_string(), "-l".to_string()]]);
+        assert_eq!(
+            fake.commands(),
+            vec![vec!["ls".to_string(), "-l".to_string()]]
+        );
     }
 
     #[test]
     fn fake_ingress_authenticates_the_token() {
         let ingress = FakeIngress::with_token("secret");
-        let event = ingress
-            .receive("github", "secret", b"payload")
-            .unwrap();
+        let event = ingress.receive("github", "secret", b"payload").unwrap();
         assert_eq!(event.source, "github");
         assert_eq!(event.payload, "payload");
         assert!(ingress.receive("github", "wrong", b"payload").is_err());
@@ -407,11 +407,7 @@ mod tests {
             },
         ];
         let source = FakeToolSource::from_bindings(&bindings);
-        let names: Vec<String> = source
-            .tools()
-            .into_iter()
-            .map(|t| t.name)
-            .collect();
+        let names: Vec<String> = source.tools().into_iter().map(|t| t.name).collect();
         assert_eq!(names, vec!["fs".to_string(), "exec".to_string()]);
     }
 }

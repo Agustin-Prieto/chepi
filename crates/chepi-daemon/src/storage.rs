@@ -94,10 +94,13 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         (
-            Arc::new(Store::open(StoreConfig {
-                db_path: dir.join("chepi.db"),
-                state_dir: dir.clone(),
-            }).unwrap()),
+            Arc::new(
+                Store::open(StoreConfig {
+                    db_path: dir.join("chepi.db"),
+                    state_dir: dir.clone(),
+                })
+                .unwrap(),
+            ),
             dir,
         )
     }
@@ -106,10 +109,13 @@ mod tests {
     async fn store_storage_round_trips_and_persists() {
         let (store, dir) = scratch_store();
         let storage = StoreStorage::new(store, Arc::new(|| 42));
-        assert!(Storage::is_ephemeral(&storage) == false);
+        assert!(!Storage::is_ephemeral(&storage));
         assert_eq!(Storage::storage_type(&storage), "StoreStorage");
 
-        storage.write("session/s1/snapshots/latest", b"data").await.unwrap();
+        storage
+            .write("session/s1/snapshots/latest", b"data")
+            .await
+            .unwrap();
         assert_eq!(
             storage.read("session/s1/snapshots/latest").await.unwrap(),
             Some(b"data".to_vec())
@@ -117,15 +123,21 @@ mod tests {
         storage.write("session/s0/x", b"earlier").await.unwrap();
         assert_eq!(
             storage.list("session/s").await.unwrap(),
-            vec!["session/s0/x".to_string(), "session/s1/snapshots/latest".to_string()]
+            vec![
+                "session/s0/x".to_string(),
+                "session/s1/snapshots/latest".to_string()
+            ]
         );
 
         // It survives a reopen (the same database, a new store).
         let reopened = StoreStorage::new(
-            Arc::new(Store::open(StoreConfig {
-                db_path: dir.join("chepi.db"),
-                state_dir: dir.clone(),
-            }).unwrap()),
+            Arc::new(
+                Store::open(StoreConfig {
+                    db_path: dir.join("chepi.db"),
+                    state_dir: dir.clone(),
+                })
+                .unwrap(),
+            ),
             Arc::new(|| 43),
         );
         assert_eq!(
@@ -134,7 +146,10 @@ mod tests {
         );
 
         storage.delete("session/s1/snapshots/latest").await.unwrap();
-        assert_eq!(storage.read("session/s1/snapshots/latest").await.unwrap(), None);
+        assert_eq!(
+            storage.read("session/s1/snapshots/latest").await.unwrap(),
+            None
+        );
 
         // Invalid keys are rejected, as in the shipped backends.
         assert!(storage.write("", b"x").await.is_err());

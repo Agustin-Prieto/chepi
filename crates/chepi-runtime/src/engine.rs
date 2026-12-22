@@ -17,7 +17,9 @@ use chepi_port::runtime::RuntimeError;
 use crate::audit;
 use crate::permissions::PermissionGate;
 use crate::tools::{BusTools, ComputerTools};
-use crate::{AuditSink, BusRequest, BusSink, Clock, DecisionSource, EventSink, ModelSeam, QuestionSink};
+use crate::{
+    AuditSink, BusRequest, BusSink, Clock, DecisionSource, EventSink, ModelSeam, QuestionSink,
+};
 
 /// How a run's conversation persists (design §6 session.rs): a session id
 /// over a storage backend, restored by the next run with the same id. The
@@ -128,7 +130,8 @@ pub fn build_agent(bot: &Bot, deps: &RuntimeDeps, work: &Work) -> strands::Resul
         .context_manager(ContextManagerStrategy::Auto);
     let mut agent = match &deps.session {
         Some(session) => {
-            let manager = crate::session::session_manager(Arc::clone(&session.storage), &session.id)?;
+            let manager =
+                crate::session::session_manager(Arc::clone(&session.storage), &session.id)?;
             builder
                 .session_manager(manager)
                 .storage(Arc::clone(&session.storage))
@@ -187,10 +190,9 @@ impl StrandsRuntime {
     /// Runs one agent turn for `work`, streaming progress through the deps'
     /// event sink and returning the final result text.
     pub async fn execute(&self, work: &Work, prompt: &str) -> Result<String, RuntimeError> {
-        let mut agent =
-            build_agent(&self.bot, &self.deps, work).map_err(|error| RuntimeError {
-                message: error.to_string(),
-            })?;
+        let mut agent = build_agent(&self.bot, &self.deps, work).map_err(|error| RuntimeError {
+            message: error.to_string(),
+        })?;
         let mut stream = agent.stream(prompt);
         while let Some(item) = futures::StreamExt::next(&mut stream).await {
             let event = item.map_err(|error| RuntimeError {
@@ -271,10 +273,7 @@ mod tests {
     #[test]
     fn the_system_prompt_carries_the_persona() {
         let prompt = system_prompt(&bot(&[]));
-        assert_eq!(
-            prompt,
-            "You are Engineer.\n\nYou write careful code."
-        );
+        assert_eq!(prompt, "You are Engineer.\n\nYou write careful code.");
         let mut no_instructions = bot(&[]);
         no_instructions.instructions = String::new();
         assert_eq!(system_prompt(&no_instructions), "You are Engineer.");
@@ -304,8 +303,12 @@ mod tests {
     #[tokio::test]
     async fn the_model_and_prompt_reach_the_model_request() {
         let model = MockModel::new().with_turn("hi");
-        let mut agent = build_agent(&bot(&[]), &deps(Arc::new(FakeComputer::new()), model.clone()), &work())
-            .unwrap();
+        let mut agent = build_agent(
+            &bot(&[]),
+            &deps(Arc::new(FakeComputer::new()), model.clone()),
+            &work(),
+        )
+        .unwrap();
         let result = agent.invoke("hello").await.unwrap();
         assert_eq!(result.to_string(), "hi");
 
@@ -324,9 +327,17 @@ mod tests {
     async fn a_delegated_runtime_is_rejected_in_this_step() {
         let mut delegated = bot(&[]);
         delegated.runtime = RuntimeKind::Delegated(ConnectionId::new("relay-x"));
-        let error = build_agent(&delegated, &deps(Arc::new(FakeComputer::new()), MockModel::new()), &work())
-            .unwrap_err();
-        assert!(error.to_string().contains("delegates to runtime connection"));
+        let error = build_agent(
+            &delegated,
+            &deps(Arc::new(FakeComputer::new()), MockModel::new()),
+            &work(),
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("delegates to runtime connection")
+        );
     }
 
     /// A `send_to_bot` binding with the `ask` policy raises a Question
@@ -381,7 +392,8 @@ mod tests {
             .unwrap();
 
         // The loop suspends on the question before anything is delivered.
-        let task = tokio::spawn(async move { agent.invoke("hand it over").await.unwrap().to_string() });
+        let task =
+            tokio::spawn(async move { agent.invoke("hand it over").await.unwrap().to_string() });
         for _ in 0..2000 {
             if !questions.lock().unwrap().is_empty() {
                 break;
@@ -391,7 +403,10 @@ mod tests {
         let question = questions.lock().unwrap()[0].clone();
         assert_eq!(question.tool, "send_to_bot");
         assert!(question.prompt.contains("reviewer"), "{}", question.prompt);
-        assert!(calls.lock().unwrap().is_empty(), "nothing delivered before the decision");
+        assert!(
+            calls.lock().unwrap().is_empty(),
+            "nothing delivered before the decision"
+        );
 
         // Allowing resumes the loop; the sink fires exactly once.
         decisions_tx.send(Decision::AllowOnce).unwrap();
@@ -403,7 +418,10 @@ mod tests {
     async fn execute_returns_the_final_result_text() {
         let runtime = StrandsRuntime::new(
             bot(&[("fs_write", PermissionPolicy::Auto)]),
-            deps(Arc::new(FakeComputer::new()), MockModel::new().with_turn("the answer")),
+            deps(
+                Arc::new(FakeComputer::new()),
+                MockModel::new().with_turn("the answer"),
+            ),
         );
         let result = runtime.execute(&work(), "hello").await.unwrap();
         assert_eq!(result, "the answer");
@@ -433,7 +451,12 @@ mod tests {
         let storage: Arc<dyn Storage> = Arc::new(MapStorage::new());
         let agent = build_agent(
             &bot(&[]),
-            &session_deps(Arc::new(FakeComputer::new()), MockModel::new(), "chat-b1", storage),
+            &session_deps(
+                Arc::new(FakeComputer::new()),
+                MockModel::new(),
+                "chat-b1",
+                storage,
+            ),
             &work(),
         )
         .unwrap();
@@ -465,13 +488,18 @@ mod tests {
         computer.seed_file("big.md", file.clone());
         let model = MockModel::from_turns([
             MockTurn::content([strands::types::ContentBlock::ToolUse(
-                strands::types::ToolUseBlock::new("fs_read", "t-1", serde_json::json!({"path": "big.md"})),
+                strands::types::ToolUseBlock::new(
+                    "fs_read",
+                    "t-1",
+                    serde_json::json!({"path": "big.md"}),
+                ),
             )]),
             MockTurn::text("done"),
         ]);
         let mut deps = deps(Arc::new(computer), model.clone());
         deps.session = None;
-        let mut agent = build_agent(&bot(&[("fs_read", PermissionPolicy::Auto)]), &deps, &work()).unwrap();
+        let mut agent =
+            build_agent(&bot(&[("fs_read", PermissionPolicy::Auto)]), &deps, &work()).unwrap();
         agent.invoke("read the big file").await.unwrap();
 
         let request = &model.requests()[1];
@@ -505,12 +533,22 @@ mod tests {
         let model = MockModel::new().with_turn("reply");
         let first = StrandsRuntime::new(
             bot(&[]),
-            session_deps(Arc::new(FakeComputer::new()), model.clone(), "chat-b1", Arc::clone(&storage)),
+            session_deps(
+                Arc::new(FakeComputer::new()),
+                model.clone(),
+                "chat-b1",
+                Arc::clone(&storage),
+            ),
         );
         first.execute(&work(), "hello").await.unwrap();
         let second = StrandsRuntime::new(
             bot(&[]),
-            session_deps(Arc::new(FakeComputer::new()), model.clone(), "chat-b1", storage),
+            session_deps(
+                Arc::new(FakeComputer::new()),
+                model.clone(),
+                "chat-b1",
+                storage,
+            ),
         );
         second.execute(&work(), "more").await.unwrap();
 

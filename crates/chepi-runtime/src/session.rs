@@ -87,9 +87,9 @@ pub fn session_manager(
 mod tests {
     use std::sync::Arc;
 
+    use strands::Agent;
     use strands::storage::Storage;
     use strands::testing::MockModel;
-    use strands::Agent;
 
     use super::*;
 
@@ -165,7 +165,11 @@ mod tests {
             .collect();
         assert_eq!(
             texts,
-            vec!["hello".to_string(), "hi there".to_string(), "more".to_string()]
+            vec![
+                "hello".to_string(),
+                "hi there".to_string(),
+                "more".to_string()
+            ]
         );
         // …and its own history has both turns plus the new exchange.
         assert_eq!(restored.messages().len(), 4);
