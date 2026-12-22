@@ -2,6 +2,9 @@
 name = "chepi-daemon"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The chepi daemon: axum REST + SSE API, scheduler, static UI"
 
 [dependencies]
 axum.workspace = true

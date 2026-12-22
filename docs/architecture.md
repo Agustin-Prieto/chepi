@@ -247,3 +247,158 @@ flowchart LR
   Browser --> REST
   Browser --> SSE
 ```
+
+## 6. Work and run lifecycle
+
+Every run — a chat turn, a routine firing, a bot-to-bot bus message — gets
+its own `Work` (`works` row, `Running` at start). A bot has at most one
+running `Work` at a time: the chat route refuses with `409` while one is
+running.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Running: start_work_run(origin)
+  note right of Running
+    origin: chat | routine | bot(from, thread, depth) · webhook planned (v3)
+    guards: bot enabled · brain configured · no running Work for that bot
+    transcript: work.started · SSE: work.started (origin, from_bot?)
+  end note
+
+  Running --> Done: finish_run (run completes)
+  Running --> Failed: fail_run (model or tool error)
+
+  Done --> [*]: work.finished · finish_run writes runs, usage, messages, transcript
+  Failed --> [*]: work.finished (error) · fail_run writes runs, usage, transcript
+
+  state "Running (stale from previous daemon)" as Orphan
+  [*] --> Orphan: daemon boots and finds works still Running
+  Orphan --> Failed: sweep_stale_running_works · audit_log (Error)
+```
+
+Origins map onto the persisted rows:
+
+| Origin | `runs.origin` | Timeline `MessageOrigin` | Session |
+| --- | --- | --- | --- |
+| `chat` | `chat` | chat thread | `chat-<bot>` |
+| `routine` | `routine` | `Work` | the work id |
+| `bot` | `bot` | `Work` | the work id |
+| `webhook` (planned) | `webhook` | `Work` | the work id |
+
+## 7. Permissions, trust and questions
+
+Every tool call passes the `PermissionGate` (`before_tool_call`). The
+policy is per bot and per tool (`bot.tools` binding: `auto`, `ask`, `deny`;
+a tool without a binding is `deny`). An `ask` pauses the loop until the
+human answers; the question is a row in `questions` and a card in the SPA.
+
+```mermaid
+stateDiagram-v2
+  [*] --> PolicyCheck: tool call (before_tool_call)
+  PolicyCheck --> Auto: policy auto
+  PolicyCheck --> Denied: policy deny
+  PolicyCheck --> QuestionOpen: policy ask
+
+  Auto --> Executing: proceed
+  Executing --> [*]: audit_log (Ok | Error)
+
+  Denied --> [*]: deny(reason) → model sees why
+
+  QuestionOpen --> AllowOnce: answer allow_once
+  QuestionOpen --> AllowAlways: answer always
+  QuestionOpen --> Denied: answer deny
+
+  AllowOnce --> Executing: Decision over channel (loop resumes)
+  AllowAlways --> Executing: persist bot tool policy = auto · Decision over channel
+  Denied --> [*]: deny(reason) → model sees why
+
+  note right of QuestionOpen
+    id q-<secs>-<n> (restart-safe) · input stored (questions.input)
+    SSE: question.created · GET /api/state returns open questions
+    after a daemon restart the SPA restores their cards (deduped)
+  end note
+
+  note right of AllowAlways
+    persist_tool_trust → put_bot; a failed persist is logged, not fatal
+  end note
+```
+
+## 8. Sessions and the caterva bus
+
+A conversation is a strands session keyed by a string id. Chat turns share
+one session per bot (`chat-<bot>`); every work (routine, bot message,
+webhook) gets a session named after its own work id, so unattended runs never
+pollute the chat's context. Sessions are persisted through `StoreStorage`
+in `session_kv` (schema v3) and compacted automatically.
+
+```mermaid
+flowchart LR
+  Chat["chat turn"] --> CS["session chat-<bot>"]
+  Routine["routine firing"] --> WS["session = work id"]
+  BotMsg["bus message"] --> WS
+  Hook["webhook (v3)"] --> WS
+
+  CS --> SM["SessionManager (strands)"]
+  WS --> SM
+  SM --> KV[("session_kv")]
+  SM --> Comp["compaction · ContextManagerStrategy::Auto"]
+
+  BotMsg --> Bus["bus::deliver (send_to_bot)"]
+  Bus --> Guards{"guards: depth < 3 · turns < 40 · pair < 10 · bot/hour < 30"}
+  Guards -->|Allow| BM[("bus_messages (from, to, thread, depth)")]
+  BM --> WS
+  Guards -->|Deny| Deny["error naming the limit → the model sees it"]
+```
+
+The four limits are `chepi_core::guards::Limits::default()`: max chain depth
+3, max turns per thread 40, max messages per pair 10, max messages per bot
+per hour 30. Each denial names the limit hit, the measurement and the limit.
+
+## 9. v3: computers, ingress and relay (planned)
+
+The three crates exist as empty workspace members; the ports they implement
+(`Computer`, `Ingress`, runtime delegation) already exist in `chepi-port`.
+
+```mermaid
+flowchart LR
+  Sources["Webhook sources"] -->|POST /hooks/:source + token"| Ingress
+  Ingress["chepi-ingress · planned"] -->|accepts event → start_work_run(Webhook)"| Daemon["chepi-daemon"]
+  Daemon -->|runs with origin webhook| Runtime["chepi-runtime"]
+  Daemon -->|picks the bot's computer| Computer["chepi-computer · planned"]
+  Computer -->|container: exec in container| Docker["Docker / Podman"]
+  Computer -->|devbox SSH: exec remotely| Devbox["devbox (SSH)"]
+  Runtime -->|delegation tool| Relay["chepi-relay · planned"]
+  Relay -->|drives a harness session| CLI["gentle relay · opencode"]
+  Computer -.->|implements Computer| Port["chepi-port"]
+  Ingress -.->|implements Ingress| Port
+  Relay -.->|implements runtime delegation| Port
+```
+
+## 10. Crate dependencies (Cargo)
+
+The compile-time DAG, as declared in each crate's `Cargo.toml`. It is
+stricter than the conceptual flow: `chepi-core` has no dependencies,
+`chepi-port` depends only on it, and `chepi-daemon` is the only binary.
+
+```mermaid
+flowchart BT
+  core["chepi-core"]
+  port["chepi-port"] --> core
+  store["chepi-store"] --> core
+  runtime["chepi-runtime"] --> core
+  runtime --> port
+  provider["chepi-provider"] --> core
+  provider --> port
+  provider --> runtime
+  daemon["chepi-daemon"] --> core
+  daemon --> port
+  daemon --> store
+  daemon --> runtime
+  daemon --> provider
+  computer["chepi-computer · v3 placeholder"] -.-> port
+  ingress["chepi-ingress · v3 placeholder"] -.-> port
+  relay["chepi-relay · v3 placeholder"] -.-> runtime
+```
+
+`chepi-computer`, `chepi-ingress` and `chepi-relay` are empty members today
+(no dependencies); the dashed edges show the direction design.md §4
+prescribes for v3.
