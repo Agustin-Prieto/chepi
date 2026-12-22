@@ -38,42 +38,17 @@ impl Store {
         self.with_conn(|conn| insert_bus_message_on(conn, entry))
     }
 
-    /// Connection-taking twin of [`Self::insert_bus_message`], for `with_tx`
-    /// closures.
-    pub(crate) fn insert_bus_message_on(
-        &self,
-        conn: &rusqlite::Connection,
-        entry: &BusEntry,
-    ) -> Result<i64, StoreError> {
-        insert_bus_message_on(conn, entry)
-    }
     /// The chain depth of a thread: the depth of its deepest message (the
     /// chain the next reply would extend). An empty thread has depth 0.
     pub fn bus_thread_depth(&self, thread: &str) -> Result<u32, StoreError> {
         self.with_conn(|conn| bus_thread_depth_on(conn, thread))
     }
 
-    /// Connection-taking twin of [`Self::bus_thread_depth`].
-    pub(crate) fn bus_thread_depth_on(
-        &self,
-        conn: &rusqlite::Connection,
-        thread: &str,
-    ) -> Result<u32, StoreError> {
-        bus_thread_depth_on(conn, thread)
-    }
     /// The turns in a thread: the count of its messages.
     pub fn bus_thread_turns(&self, thread: &str) -> Result<u32, StoreError> {
         self.with_conn(|conn| bus_thread_turns_on(conn, thread))
     }
 
-    /// Connection-taking twin of [`Self::bus_thread_turns`].
-    pub(crate) fn bus_thread_turns_on(
-        &self,
-        conn: &rusqlite::Connection,
-        thread: &str,
-    ) -> Result<u32, StoreError> {
-        bus_thread_turns_on(conn, thread)
-    }
     /// The messages the pair exchanged in the current hour ending at
     /// `now`, either direction — the design counts "messages exchanged by
     /// this pair in the current window" (§5), so A→B and B→A both count.
@@ -86,29 +61,9 @@ impl Store {
         self.with_conn(|conn| bus_pair_messages_on(conn, a, b, now_secs))
     }
 
-    /// Connection-taking twin of [`Self::bus_pair_messages`].
-    pub(crate) fn bus_pair_messages_on(
-        &self,
-        conn: &rusqlite::Connection,
-        a: &BotId,
-        b: &BotId,
-        now_secs: u64,
-    ) -> Result<u32, StoreError> {
-        bus_pair_messages_on(conn, a, b, now_secs)
-    }
     /// The messages the bot sent in the current hour ending at `now`.
     pub fn bus_bot_hour_messages(&self, bot: &BotId, now_secs: u64) -> Result<u32, StoreError> {
         self.with_conn(|conn| bus_bot_hour_messages_on(conn, bot, now_secs))
-    }
-
-    /// Connection-taking twin of [`Self::bus_bot_hour_messages`].
-    pub(crate) fn bus_bot_hour_messages_on(
-        &self,
-        conn: &rusqlite::Connection,
-        bot: &BotId,
-        now_secs: u64,
-    ) -> Result<u32, StoreError> {
-        bus_bot_hour_messages_on(conn, bot, now_secs)
     }
 
     /// Lists bus messages, oldest first, optionally for one thread (tests

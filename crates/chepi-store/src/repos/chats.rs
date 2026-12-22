@@ -15,27 +15,8 @@ impl Store {
         self.with_conn(|conn| put_chat_on(conn, chat, now_secs))
     }
 
-    /// Connection-taking twin of [`Self::put_chat`], for `with_tx` closures.
-    pub(crate) fn put_chat_on(
-        &self,
-        conn: &rusqlite::Connection,
-        chat: &ChatSession,
-        now_secs: u64,
-    ) -> Result<(), StoreError> {
-        put_chat_on(conn, chat, now_secs)
-    }
-
     pub fn get_chat(&self, id: &ChatSessionId) -> Result<Option<ChatSession>, StoreError> {
         self.with_conn(|conn| get_chat_on(conn, id))
-    }
-
-    /// Connection-taking twin of [`Self::get_chat`], for `with_tx` closures.
-    pub(crate) fn get_chat_on(
-        &self,
-        conn: &rusqlite::Connection,
-        id: &ChatSessionId,
-    ) -> Result<Option<ChatSession>, StoreError> {
-        get_chat_on(conn, id)
     }
 
     pub fn list_chats(&self, bot: &BotId) -> Result<Vec<ChatSession>, StoreError> {

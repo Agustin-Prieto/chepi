@@ -16,7 +16,7 @@ use chepi_core::ids::{
 use chepi_core::routine::Routine;
 use chepi_store::repos::{
     AuditRecord, BusEntry, MessageOrigin, MessageRecord, MessageRole, QuestionRecord, RunRecord,
-    UsageEntry, WorkRecord,
+    StartWorkError, UsageEntry, WorkRecord,
 };
 use chepi_store::{Store, StoreConfig};
 use serde_json::json;
@@ -1079,4 +1079,94 @@ fn a_busy_database_waits_for_the_write_lock_instead_of_failing_at_once() {
         "the busy handler must wait for the lock: {outcome:?}"
     );
     holder.execute("ROLLBACK", []).unwrap();
+}
+
+#[test]
+fn a_second_exclusive_start_for_a_running_bot_rolls_back_completely() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    store.put_bot(&engineer_bot("b1"), 1).unwrap();
+
+    // First start commits: work row, timeline row, chat row.
+    let first = Work {
+        id: WorkId::new("w1"),
+        bot: BotId::new("b1"),
+        status: WorkStatus::Running,
+    };
+    let chat_id = ChatSessionId::new("chat-b1");
+    let message = MessageRecord {
+        id: None,
+        bot: BotId::new("b1"),
+        chat: Some(chat_id.clone()),
+        origin: MessageOrigin::Chat,
+        work: Some(WorkId::new("w1")),
+        role: MessageRole::User,
+        text: "hi".to_string(),
+        usage: Default::default(),
+        at_secs: 100,
+    };
+    let chat = store
+        .start_work_exclusive(&first, Some(&chat_id), &message, 100)
+        .unwrap();
+    assert!(chat.is_some(), "a chat origin returns the session");
+    assert_eq!(store.list_works(None).unwrap().len(), 1);
+    assert_eq!(store.list_messages(None).unwrap().len(), 1);
+
+    // Second start for the same bot while the first is Running: rejected
+    // and fully rolled back — no work, no timeline row, no chat mutation.
+    let second = Work {
+        id: WorkId::new("w2"),
+        bot: BotId::new("b1"),
+        status: WorkStatus::Running,
+    };
+    let message_two = MessageRecord {
+        id: None,
+        bot: BotId::new("b1"),
+        chat: Some(chat_id.clone()),
+        origin: MessageOrigin::Chat,
+        work: Some(WorkId::new("w2")),
+        role: MessageRole::User,
+        text: "again".to_string(),
+        usage: Default::default(),
+        at_secs: 200,
+    };
+    let busy = store
+        .start_work_exclusive(&second, Some(&chat_id), &message_two, 200)
+        .expect_err("a bot with a running work cannot start another");
+    match busy {
+        StartWorkError::BotBusy(bot) => assert_eq!(bot, BotId::new("b1")),
+        other => panic!("expected BotBusy, got: {other}"),
+    }
+    assert_eq!(store.list_works(None).unwrap().len(), 1, "no second work");
+    assert_eq!(
+        store.list_messages(None).unwrap().len(),
+        1,
+        "the rejected start leaves no timeline row"
+    );
+    // The rejected start must not have reset the chat's turns.
+    let turns = store.get_chat(&chat_id).unwrap().unwrap().turns;
+    assert_eq!(turns, 0);
+
+    // A start for ANOTHER bot still goes through.
+    store.put_bot(&engineer_bot("b2"), 1).unwrap();
+    let third = Work {
+        id: WorkId::new("w3"),
+        bot: BotId::new("b2"),
+        status: WorkStatus::Running,
+    };
+    let message_three = MessageRecord {
+        id: None,
+        bot: BotId::new("b2"),
+        chat: None,
+        origin: MessageOrigin::Work,
+        work: Some(WorkId::new("w3")),
+        role: MessageRole::User,
+        text: "routine".to_string(),
+        usage: Default::default(),
+        at_secs: 300,
+    };
+    store
+        .start_work_exclusive(&third, None, &message_three, 300)
+        .unwrap();
+    assert_eq!(store.list_works(None).unwrap().len(), 2);
 }

@@ -86,16 +86,6 @@ impl Store {
         self.with_conn(|conn| append_message_on(conn, message))
     }
 
-    /// Connection-taking twin of [`Self::append_message`], for `with_tx`
-    /// closures.
-    pub(crate) fn append_message_on(
-        &self,
-        conn: &rusqlite::Connection,
-        message: &MessageRecord,
-    ) -> Result<i64, StoreError> {
-        append_message_on(conn, message)
-    }
-
     /// Lists timeline rows, oldest first, optionally for one bot.
     pub fn list_messages(&self, bot: Option<&BotId>) -> Result<Vec<MessageRecord>, StoreError> {
         self.with_conn(|conn| {

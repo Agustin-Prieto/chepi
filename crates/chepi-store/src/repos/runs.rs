@@ -40,16 +40,6 @@ impl Store {
         self.with_conn(|conn| insert_run_on(conn, run))
     }
 
-    /// Connection-taking twin of [`Self::insert_run`], for `with_tx`
-    /// closures.
-    pub(crate) fn insert_run_on(
-        &self,
-        conn: &rusqlite::Connection,
-        run: &RunRecord,
-    ) -> Result<i64, StoreError> {
-        insert_run_on(conn, run)
-    }
-
     /// Lists runs, newest last, optionally for one bot.
     pub fn list_runs(&self, bot: Option<&BotId>) -> Result<Vec<RunRecord>, StoreError> {
         self.with_conn(|conn| {

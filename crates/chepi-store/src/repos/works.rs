@@ -3,8 +3,10 @@
 //! pointer and the line count as index fields. `running` for a bot is
 //! derived from the works in `Running` status here, never stored on bots.
 
-use chepi_core::domain::{Work, WorkStatus};
-use chepi_core::ids::{BotId, WorkId};
+use chepi_core::domain::{ChatSession, Work, WorkStatus};
+use chepi_core::ids::{BotId, ChatSessionId, WorkId};
+
+use std::fmt;
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Row, params, params_from_iter};
@@ -13,6 +15,41 @@ use serde_json::Value as JsonValue;
 
 use crate::error::StoreError;
 use crate::store::Store;
+
+/// Why an exclusive work start failed (the daemon maps `BotBusy` to a
+/// conflict).
+#[derive(Debug)]
+pub enum StartWorkError {
+    /// The bot already has a work in `running` — the transaction saw one.
+    BotBusy(BotId),
+    /// Any other store failure; the transaction rolled back.
+    Other(StoreError),
+}
+
+impl fmt::Display for StartWorkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StartWorkError::BotBusy(bot) => {
+                write!(f, "bot \"{bot}\" already has a work running")
+            }
+            StartWorkError::Other(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for StartWorkError {}
+
+impl From<rusqlite::Error> for StartWorkError {
+    fn from(error: rusqlite::Error) -> Self {
+        StartWorkError::Other(StoreError::from(error))
+    }
+}
+
+impl From<StoreError> for StartWorkError {
+    fn from(error: StoreError) -> Self {
+        StartWorkError::Other(error)
+    }
+}
 
 /// A work row plus the transcript pointer and index fields the DB keeps
 /// for it (§7: the JSONL file itself lives under the state dir).
@@ -54,19 +91,6 @@ impl Store {
     pub fn start_work(&self, work: &Work, now_secs: u64) -> Result<(), StoreError> {
         let pointer = self.transcripts().pointer_for(&work.id)?;
         self.with_conn(|conn| start_work_on(conn, work, &pointer, now_secs))
-    }
-
-    /// Connection-taking twin of [`Self::start_work`], for `with_tx`
-    /// closures. `pointer` comes from `Store::transcripts()` outside the
-    /// transaction.
-    pub(crate) fn start_work_on(
-        &self,
-        conn: &rusqlite::Connection,
-        work: &Work,
-        now_secs: u64,
-    ) -> Result<(), StoreError> {
-        let pointer = self.transcripts().pointer_for(&work.id)?;
-        start_work_on(conn, work, &pointer, now_secs)
     }
 
     pub fn get_work(&self, id: &WorkId) -> Result<Option<Work>, StoreError> {
@@ -160,17 +184,6 @@ impl Store {
         self.with_conn(|conn| set_work_status_on(conn, id, status, now_secs))
     }
 
-    /// Connection-taking twin of [`Self::set_work_status`].
-    pub(crate) fn set_work_status_on(
-        &self,
-        conn: &rusqlite::Connection,
-        id: &WorkId,
-        status: WorkStatus,
-        now_secs: u64,
-    ) -> Result<(), StoreError> {
-        set_work_status_on(conn, id, status, now_secs)
-    }
-
     /// Appends one JSON line to the work's transcript (under the state
     /// dir) and bumps the row's line count, so the DB stays the index (§7).
     pub fn append_transcript(
@@ -201,6 +214,97 @@ impl Store {
     /// Reads back a work's transcript lines, in order.
     pub fn read_transcript(&self, id: &WorkId) -> Result<Vec<JsonValue>, StoreError> {
         self.transcripts().read(id)
+    }
+
+    /// Starts a work exclusively, atomically (package 3 S2): the
+    /// running-check, the work row, the chat (upserted only when new —
+    /// an existing chat keeps its turns) and the user timeline row
+    /// commit together, so two concurrent starts for one bot let
+    /// exactly one through and the loser leaves no partial rows.
+    /// `chat_id` is `Some` for a chat origin; the returned session is
+    /// the chat to use for the run (existing or new).
+    pub fn start_work_exclusive(
+        &self,
+        work: &Work,
+        chat_id: Option<&ChatSessionId>,
+        message: &crate::repos::MessageRecord,
+        now_secs: u64,
+    ) -> Result<Option<ChatSession>, StartWorkError> {
+        let pointer = self
+            .transcripts()
+            .pointer_for(&work.id)
+            .map_err(StartWorkError::Other)?;
+        self.with_tx(|tx| {
+            let running: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM works WHERE bot = ?1 AND status = 'running'",
+                rusqlite::params![work.bot.as_str()],
+                |row| row.get(0),
+            )?;
+            if running > 0 {
+                return Err(StartWorkError::BotBusy(work.bot.clone()));
+            }
+            crate::repos::works::start_work_on(tx, work, &pointer, now_secs)?;
+            let mut chat = None;
+            if let Some(chat_id) = chat_id {
+                chat = match crate::repos::chats::get_chat_on(tx, chat_id)? {
+                    Some(existing) => Some(existing),
+                    None => {
+                        let fresh = ChatSession {
+                            id: chat_id.clone(),
+                            bot: work.bot.clone(),
+                            turns: 0,
+                        };
+                        crate::repos::chats::put_chat_on(tx, &fresh, now_secs)?;
+                        Some(fresh)
+                    }
+                };
+            }
+            crate::repos::messages::append_message_on(tx, message)?;
+            Ok(chat)
+        })
+    }
+
+    /// Closes a finished run atomically (package 3 S3): the run row, the
+    /// assistant timeline row, the chat turn and the work status commit
+    /// together — observers never see a half-closed run.
+    pub fn finish_work_run(
+        &self,
+        run: &crate::repos::RunRecord,
+        message: &crate::repos::MessageRecord,
+        chat: Option<&ChatSession>,
+        now_secs: u64,
+    ) -> Result<i64, StoreError> {
+        self.with_tx(|tx| {
+            crate::repos::runs::insert_run_on(tx, run)?;
+            let message_id = crate::repos::messages::append_message_on(tx, message)?;
+            if let Some(chat) = chat {
+                crate::repos::chats::put_chat_on(tx, chat, now_secs)?;
+            }
+            crate::repos::works::set_work_status_on(
+                tx,
+                message
+                    .work
+                    .as_ref()
+                    .expect("the finish message names its work"),
+                WorkStatus::Done,
+                now_secs,
+            )?;
+            Ok(message_id)
+        })
+    }
+
+    /// Closes a failed run atomically (package 3 S3): the run row and the
+    /// failed work status commit together.
+    pub fn fail_work_run(
+        &self,
+        run: &crate::repos::RunRecord,
+        work: &Work,
+        now_secs: u64,
+    ) -> Result<(), StoreError> {
+        self.with_tx(|tx| {
+            crate::repos::runs::insert_run_on(tx, run)?;
+            crate::repos::works::set_work_status_on(tx, &work.id, WorkStatus::Failed, now_secs)
+        })
     }
 }
 

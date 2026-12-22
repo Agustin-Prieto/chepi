@@ -110,10 +110,13 @@ impl Store {
     /// fails on WAL with SQLITE_BUSY_SNAPSHOT). The lock is held for the
     /// whole closure: `f` must call the repo `*_on(conn, …)` helpers, never
     /// the public repo methods (the mutex is not reentrant).
-    pub(crate) fn with_tx<T>(
+    pub(crate) fn with_tx<T, E>(
         &self,
-        f: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>,
-    ) -> Result<T, StoreError> {
+        f: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<rusqlite::Error>,
+    {
         let mut guard: MutexGuard<'_, Connection> = self
             .conn
             .lock()
