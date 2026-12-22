@@ -399,7 +399,7 @@ async fn run(
                 return;
             }
             state.decisions.lock().unwrap().insert(
-                id.clone(),
+                chepi_core::ids::QuestionId::new(id.clone()),
                 crate::state::PendingDecision {
                     work: work.clone(),
                     sender: sender.clone(),
@@ -719,7 +719,11 @@ pub fn answer_question(
     );
     // Remove first so a duplicate answer cannot send twice, then resume
     // the paused loop through its channel.
-    let resumed = state.decisions.lock().unwrap().remove(question_id);
+    let resumed = state
+        .decisions
+        .lock()
+        .unwrap()
+        .remove(&chepi_core::ids::QuestionId::new(question_id));
     if let Some(pending) = &resumed {
         let _ = pending.sender.send(decision);
     }

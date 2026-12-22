@@ -9,6 +9,7 @@ description = "Model providers: OpenRouter, OpenAI-compatible, Anthropic"
 [dependencies]
 chepi-core = { path = "../chepi-core" }
 chepi-port = { path = "../chepi-port" }
+chepi-store = { path = "../chepi-store" }
 strands = { workspace = true, features = ["openai", "anthropic"] }
 serde_json.workspace = true
 

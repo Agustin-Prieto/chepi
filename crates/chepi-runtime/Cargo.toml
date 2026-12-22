@@ -9,6 +9,7 @@ description = "Agent runtime: bindings over the strands SDK"
 [dependencies]
 chepi-core = { path = "../chepi-core" }
 chepi-port = { path = "../chepi-port" }
+chepi-store = { path = "../chepi-store" }
 futures.workspace = true
 serde_json.workspace = true
 strands.workspace = true

@@ -25,6 +25,7 @@ pub mod audit;
 pub mod engine;
 pub mod permissions;
 pub mod session;
+pub mod store_storage;
 pub mod stream;
 pub mod tools;
 
