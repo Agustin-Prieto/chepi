@@ -2578,3 +2578,29 @@ async fn a_bus_reply_continues_the_same_thread_at_depth_plus_one() {
     })
     .await;
 }
+
+// ── /api/health (unauthenticated liveness) ──────────────────
+
+#[tokio::test]
+async fn health_answers_without_a_token_and_reports_the_store() {
+    let h = Harness::new(simple_model());
+    // No authorization header at all: liveness must not require the token.
+    let response = send(&h.app, request("GET", "/api/health", None, None)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json_body(response).await;
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["db"], "ok");
+    assert!(
+        body["version"].is_string(),
+        "the version comes from the package: {body}"
+    );
+}
+
+#[tokio::test]
+async fn the_rest_of_the_api_still_requires_the_token() {
+    let h = Harness::new(simple_model());
+    // The same request without the token on a real API route is still
+    // unauthorized: the health route is the only unauthenticated one.
+    let response = send(&h.app, request("GET", "/api/state", None, None)).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}

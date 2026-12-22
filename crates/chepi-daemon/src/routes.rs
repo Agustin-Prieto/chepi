@@ -24,6 +24,12 @@ use chepi_core::domain::{
 use chepi_core::ids::{BotId, CatervaId, ConnectionId, WorkId};
 
 pub fn router(state: Arc<DaemonState>, ui_dist: &std::path::Path) -> Router {
+    // Unauthenticated liveness: systemd or a monitor asks whether the
+    // daemon and its store answer (no token so it leaks nothing but
+    // version and reachability).
+    let health = Router::new()
+        .route("/api/health", get(get_health))
+        .with_state(state.clone());
     let api = Router::new()
         .route("/api/state", get(get_state))
         .route("/api/bots", post(post_bot))
@@ -52,8 +58,31 @@ pub fn router(state: Arc<DaemonState>, ui_dist: &std::path::Path) -> Router {
     // owns every non-API path.
     let static_files = ServeDir::new(ui_dist).fallback(ServeFile::new(ui_dist.join("index.html")));
     Router::new()
+        .merge(health)
         .merge(api)
         .fallback_service(axum::routing::get_service(static_files))
+}
+
+// ── GET /api/health ─────────────────────────────────────────
+
+/// Liveness + store reachability, unauthenticated (monitoring only).
+async fn get_health(State(state): State<Arc<DaemonState>>) -> Response {
+    let db_ok = state.store.ping().is_ok();
+    let status = if db_ok { "ok" } else { "degraded" };
+    let code = if db_ok {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        code,
+        Json(json!({
+            "status": status,
+            "version": env!("CARGO_PKG_VERSION"),
+            "db": if db_ok { "ok" } else { "error" },
+        })),
+    )
+        .into_response()
 }
 
 // ── GET /api/state ──────────────────────────────────────────
