@@ -54,9 +54,9 @@ impl Store {
         }
         fs::create_dir_all(&config.state_dir)?;
         let conn = Connection::open(&config.db_path)?;
-        conn.pragma_update(None, "journal_mode", &"WAL")?;
-        conn.pragma_update(None, "synchronous", &"NORMAL")?;
-        conn.pragma_update(None, "foreign_keys", &"ON")?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
         migrate::run(&conn)?;
         let transcripts = Transcripts::new(config.state_dir.clone());
         Ok(Self {
@@ -77,7 +77,7 @@ impl Store {
 
     /// The applied schema version.
     pub fn schema_version(&self) -> Result<u64, StoreError> {
-        self.with_conn(|conn| migrate::current_version(conn))
+        self.with_conn(migrate::current_version)
     }
 
     /// Runs `f` with the connection; a poisoned mutex (a panic in another

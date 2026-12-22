@@ -246,13 +246,13 @@ fn connections_never_carry_key_material() {
     let mut stmt = conn.prepare("SELECT * FROM connections").unwrap();
     let mut rows = stmt.query([]).unwrap();
     while let Some(row) = rows.next().unwrap() {
-        for column in 0..names.len() {
+        for (column, name) in names.iter().enumerate() {
             let value: rusqlite::types::Value = row.get(column).unwrap();
             let text = format!("{value:?}");
             assert!(
                 !text.contains("sk-"),
                 "column {} carries secret-shaped material: {text}",
-                names[column]
+                name
             );
         }
     }

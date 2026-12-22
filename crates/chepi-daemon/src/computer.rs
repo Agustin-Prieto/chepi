@@ -88,6 +88,46 @@ impl Computer for LocalComputer {
     }
 }
 
+/// A computer that refuses everything: for bots with no computer (they
+/// only converse) and for specs no adapter covers yet.
+pub struct NullComputer {
+    reason: String,
+}
+
+impl NullComputer {
+    pub fn no_computer() -> Self {
+        Self {
+            reason: "this bot has no computer; it cannot run tools".to_string(),
+        }
+    }
+
+    pub fn later_step(label: &str) -> Self {
+        Self {
+            reason: format!("computer \"{label}\" lands in a later build step"),
+        }
+    }
+}
+
+impl Computer for NullComputer {
+    fn exec(&self, _command: &[String]) -> Result<ExecOutcome, ComputerError> {
+        Err(ComputerError {
+            message: self.reason.clone(),
+        })
+    }
+
+    fn read_file(&self, _path: &str) -> Result<String, ComputerError> {
+        Err(ComputerError {
+            message: self.reason.clone(),
+        })
+    }
+
+    fn write_file(&self, _path: &str, _contents: &str) -> Result<(), ComputerError> {
+        Err(ComputerError {
+            message: self.reason.clone(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,45 +181,5 @@ mod tests {
             "an absolute path must be rejected"
         );
         let _ = std::fs::remove_dir_all(&root);
-    }
-}
-
-/// A computer that refuses everything: for bots with no computer (they
-/// only converse) and for specs no adapter covers yet.
-pub struct NullComputer {
-    reason: String,
-}
-
-impl NullComputer {
-    pub fn no_computer() -> Self {
-        Self {
-            reason: "this bot has no computer; it cannot run tools".to_string(),
-        }
-    }
-
-    pub fn later_step(label: &str) -> Self {
-        Self {
-            reason: format!("computer \"{label}\" lands in a later build step"),
-        }
-    }
-}
-
-impl Computer for NullComputer {
-    fn exec(&self, _command: &[String]) -> Result<ExecOutcome, ComputerError> {
-        Err(ComputerError {
-            message: self.reason.clone(),
-        })
-    }
-
-    fn read_file(&self, _path: &str) -> Result<String, ComputerError> {
-        Err(ComputerError {
-            message: self.reason.clone(),
-        })
-    }
-
-    fn write_file(&self, _path: &str, _contents: &str) -> Result<(), ComputerError> {
-        Err(ComputerError {
-            message: self.reason.clone(),
-        })
     }
 }

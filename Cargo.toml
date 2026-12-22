@@ -17,9 +17,6 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Agustin-Prieto/chepi"
-readme = "README.md"
-keywords = ["agent", "orchestrator", "llm", "automation"]
-categories = ["concurrency", "asynchronous"]
 
 [workspace.dependencies]
 # Pinned exactly (design §6, "Dependency risk accepted"): 0.x churn accepted,

@@ -222,10 +222,10 @@ async fn the_full_path_streams_real_deltas_into_chepi_events() {
         })
         .collect();
     assert_eq!(deltas, vec!["Hel".to_string(), "lo".to_string()]);
-    for event in events.iter().filter_map(|event| match event {
-        RuntimeEvent::MessageDelta { .. } => Some(event),
-        _ => None,
-    }) {
+    for event in events
+        .iter()
+        .filter(|event| matches!(event, RuntimeEvent::MessageDelta { .. }))
+    {
         assert_eq!(event.sse_kind(), "message.delta");
     }
     assert!(events.contains(&RuntimeEvent::WorkFinished {

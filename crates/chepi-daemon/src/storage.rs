@@ -109,7 +109,7 @@ mod tests {
     async fn store_storage_round_trips_and_persists() {
         let (store, dir) = scratch_store();
         let storage = StoreStorage::new(store, Arc::new(|| 42));
-        assert!(Storage::is_ephemeral(&storage) == false);
+        assert!(!Storage::is_ephemeral(&storage));
         assert_eq!(Storage::storage_type(&storage), "StoreStorage");
 
         storage

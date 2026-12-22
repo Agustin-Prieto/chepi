@@ -160,8 +160,7 @@ mod tests {
             ModelStreamEvent::Metadata(
                 ModelMetadataEvent::new()
                     .with_usage(strands::models::streaming::Usage::new(120, 30, 150)),
-            )
-            .into(),
+            ),
         ));
         let mapped = map_event(&event).unwrap();
         assert_eq!(
@@ -177,7 +176,7 @@ mod tests {
     #[test]
     fn metadata_without_usage_maps_to_nothing() {
         let event = AgentStreamEvent::ModelStreamUpdate(ModelStreamUpdateEventData::new(
-            ModelStreamEvent::Metadata(ModelMetadataEvent::new()).into(),
+            ModelStreamEvent::Metadata(ModelMetadataEvent::new()),
         ));
         assert_eq!(map_event(&event), None);
     }

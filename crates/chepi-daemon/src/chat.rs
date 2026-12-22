@@ -384,7 +384,7 @@ async fn run(
     let computer = match (state.computers)(&bot) {
         Ok(computer) => computer,
         Err(reason) => {
-            let usage = usage_total.lock().unwrap().clone();
+            let usage = *usage_total.lock().unwrap();
             return fail_run(&state, &bot, &work, started, usage, reason, origin).await;
         }
     };
@@ -412,11 +412,11 @@ async fn run(
     let outcome = match runtime.execute(&work, &content).await {
         Ok(result) => result,
         Err(error) => {
-            let usage = usage_total.lock().unwrap().clone();
+            let usage = *usage_total.lock().unwrap();
             return fail_run(&state, &bot, &work, started, usage, error.message, origin).await;
         }
     };
-    let usage = usage_total.lock().unwrap().clone();
+    let usage = *usage_total.lock().unwrap();
     finish_run(&state, &bot, &work, &chat, started, usage, outcome, origin).await;
     Ok(streamed.lock().unwrap().clone())
 }
@@ -469,6 +469,9 @@ async fn fail_run(
 }
 
 /// The run finished: ledger rows, timeline row, chat turn, statuses, SSE.
+/// The parameter list mirrors `fail_run`'s: one struct here would be used by
+/// exactly two call sites (see the package-3 refactor).
+#[allow(clippy::too_many_arguments)]
 async fn finish_run(
     state: &Arc<DaemonState>,
     bot: &Bot,
@@ -615,15 +618,14 @@ pub fn answer_question(
     // now trusts that tool — its binding policy becomes `auto`, persisted
     // so later runs (and bot settings) see it. AllowOnce and Deny leave
     // the policy untouched.
-    if decision == Decision::AllowAlways {
-        if let Err(error) = persist_tool_trust(&state, &record.question.bot, &record.question.tool)
-        {
-            // Best-effort: the loop still resumes on the decision.
-            eprintln!(
-                "chepi-daemon: could not persist the tool trust for bot {}: {error}",
-                record.question.bot.as_str()
-            );
-        }
+    if decision == Decision::AllowAlways
+        && let Err(error) = persist_tool_trust(state, &record.question.bot, &record.question.tool)
+    {
+        // Best-effort: the loop still resumes on the decision.
+        eprintln!(
+            "chepi-daemon: could not persist the tool trust for bot {}: {error}",
+            record.question.bot.as_str()
+        );
     }
     state.hub.send(
         "question.answered",

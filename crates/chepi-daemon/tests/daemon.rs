@@ -187,10 +187,12 @@ async fn send_json(
 /// Connects to `/api/events` with the token as a query parameter and
 /// collects `(kind, payload)` pairs from the wire until `stop` holds or
 /// the deadline passes.
-fn spawn_sse_reader(
-    app: Router,
-    stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync>,
-) -> tokio::task::JoinHandle<Vec<(String, Value)>> {
+/// A predicate over an SSE event, shared with the reader task.
+type Stop = Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync>;
+/// One SSE event: its kind and JSON payload.
+type SseEvent = (String, Value);
+
+fn spawn_sse_reader(app: Router, stop: Stop) -> tokio::task::JoinHandle<Vec<SseEvent>> {
     tokio::spawn(async move {
         let req = request("GET", "/api/events?token=test-token", None, None);
         let response = app.oneshot(req).await.unwrap();
@@ -390,7 +392,7 @@ async fn chat_streams_sse_in_order_and_persists_rows_and_transcript() {
     let bot_id = create_bot(&h, "Engineer", json!([])).await;
 
     let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
+    let stop: Stop = {
         let flag = Arc::clone(&stop_flag);
         Arc::new(move |(kind, _): &(String, Value)| {
             // Stop on the trailing bot.status that closes the run, so
@@ -509,7 +511,7 @@ async fn chat_records_real_token_usage_in_the_ledger_apis_and_wire() {
     let bot_id = create_bot(&h, "Engineer", json!([])).await;
 
     let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
+    let stop: Stop = {
         let flag = Arc::clone(&stop_flag);
         Arc::new(move |(kind, _): &(String, Value)| {
             if kind == "bot.status" && flag.load(std::sync::atomic::Ordering::SeqCst) {
@@ -576,11 +578,7 @@ async fn chat_records_real_token_usage_in_the_ledger_apis_and_wire() {
     // run's total.
     let (status, work) = send_json(&h.app, "GET", &format!("/api/works/{work_id}"), None).await;
     assert_eq!(status, StatusCode::OK, "{work}");
-    assert_eq!(
-        work["started_at"].as_str().unwrap().len() >= 10,
-        true,
-        "{work}"
-    );
+    assert!(work["started_at"].as_str().unwrap().len() >= 10, "{work}");
     assert!(work["finished_at"].is_string(), "{work}");
     assert_eq!(work["usage"]["tokens_in"], 120, "{work}");
     assert_eq!(work["usage"]["tokens_out"], 30, "{work}");
@@ -865,7 +863,7 @@ async fn the_state_api_carries_open_questions_with_their_input() {
 
     // The reader connects before the run starts so it sees question.created.
     let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
+    let stop: Stop = {
         let flag = Arc::clone(&stop_flag);
         Arc::new(move |(kind, _): &(String, Value)| {
             if kind == "bot.status" && flag.load(std::sync::atomic::Ordering::SeqCst) {
@@ -958,7 +956,7 @@ async fn a_permission_question_pauses_the_loop_until_answered() {
     let bot_id = create_bot(&h, "Runner", json!([{"tool": "exec", "policy": "ask"}])).await;
 
     let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
+    let stop: Stop = {
         let flag = Arc::clone(&stop_flag);
         Arc::new(move |(kind, _): &(String, Value)| {
             // Stop on the trailing bot.status that closes the run, so
@@ -1376,7 +1374,7 @@ async fn a_due_routine_fires_and_persists_origin_routine_rows() {
     let routine_id = body["id"].as_str().unwrap().to_string();
 
     let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
+    let stop: Stop = {
         let flag = Arc::clone(&stop_flag);
         Arc::new(move |(kind, _): &(String, Value)| {
             if kind == "bot.status" && flag.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1746,7 +1744,7 @@ async fn a_tool_run_flows_end_to_end_from_api_to_sse_transcript_and_works() {
     let bot_id = create_bot(&h, "Engineer", json!([{"tool": "exec", "policy": "auto"}])).await;
 
     let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
+    let stop: Stop = {
         let flag = Arc::clone(&stop_flag);
         Arc::new(move |(kind, _): &(String, Value)| {
             if kind == "bot.status" && flag.load(std::sync::atomic::Ordering::SeqCst) {
@@ -2369,10 +2367,9 @@ async fn a_send_to_bot_delivery_fires_the_peers_work_with_the_bot_origin() {
     .await;
     let b_id = create_bot(&h, "Reviewer", json!([])).await;
 
-    let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> =
-        Arc::new(|(kind, payload): &(String, Value)| {
-            kind == "work.finished" && payload["origin"] == "bot"
-        });
+    let stop: Stop = Arc::new(|(kind, payload): &(String, Value)| {
+        kind == "work.finished" && payload["origin"] == "bot"
+    });
     let reader = spawn_sse_reader(h.app.clone(), stop);
     wait_for_subscribers(&h.state.hub).await;
 

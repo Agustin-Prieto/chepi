@@ -168,10 +168,10 @@ async fn patch_bot(
     Json(body): Json<Value>,
 ) -> Result<Response, ApiError> {
     let mut bot = require_bot(&state, &id)?;
-    if let Some(name) = body.get("name").and_then(Value::as_str) {
-        if !name.trim().is_empty() {
-            bot.name = name.trim().to_string();
-        }
+    if let Some(name) = body.get("name").and_then(Value::as_str)
+        && !name.trim().is_empty()
+    {
+        bot.name = name.trim().to_string();
     }
     if let Some(color) = body.get("color").and_then(Value::as_str) {
         bot.color = color.to_string();
@@ -402,10 +402,10 @@ async fn get_routines(
     let filter = params.get("bot").filter(|bot| !bot.is_empty());
     let mut routines = Vec::new();
     for bot in state.store.list_bots()? {
-        if let Some(bot_id) = filter {
-            if bot.id.as_str() != bot_id {
-                continue;
-            }
+        if let Some(bot_id) = filter
+            && bot.id.as_str() != bot_id
+        {
+            continue;
         }
         routines.extend(state.store.list_routines(&bot.id)?);
     }
@@ -522,7 +522,7 @@ fn models_per_connection(
     for bot in state.store.list_bots()? {
         if let Some(brain) = bot.brain {
             let slot = models.entry(brain.connection).or_default();
-            if !slot.iter().any(|model| *model == brain.model) {
+            if !slot.contains(&brain.model) {
                 slot.push(brain.model);
             }
         }
