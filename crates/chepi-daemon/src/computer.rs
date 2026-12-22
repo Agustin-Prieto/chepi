@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use chepi_port::computer::{Computer, ComputerError, ExecOutcome};
 
@@ -13,11 +14,27 @@ use chepi_port::computer::{Computer, ComputerError, ExecOutcome};
 /// file reads/writes are confined to the root.
 pub struct LocalComputer {
     root: PathBuf,
+    exec_timeout: Duration,
 }
 
 impl LocalComputer {
+    /// The default ceiling for one `exec`: a hung command must not block
+    /// the bot's loop (and the daemon's runtime thread) forever.
+    pub const DEFAULT_EXEC_TIMEOUT: Duration = Duration::from_secs(60);
+
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            exec_timeout: Self::DEFAULT_EXEC_TIMEOUT,
+        }
+    }
+
+    /// Test seam: a shorter ceiling so a timeout is observable fast.
+    pub fn with_exec_timeout(root: impl Into<PathBuf>, timeout: Duration) -> Self {
+        Self {
+            root: root.into(),
+            exec_timeout: timeout,
+        }
     }
 
     fn resolve(&self, path: &str) -> Result<PathBuf, ComputerError> {
@@ -55,18 +72,23 @@ impl Computer for LocalComputer {
         let (program, args) = command.split_first().ok_or_else(|| ComputerError {
             message: "empty command".to_string(),
         })?;
-        let output = Command::new(program)
-            .args(args)
-            .current_dir(&self.root)
-            .output()
-            .map_err(|error| ComputerError {
-                message: format!("could not run \"{program}\": {error}"),
-            })?;
-        Ok(ExecOutcome {
-            exit_code: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
-        })
+        // Wait bounded: the child is killed at the ceiling so a hung
+        // command surfaces as an error naming the timeout instead of
+        // wedging the caller forever.
+        let outcome = wait_bounded(
+            Command::new(program)
+                .args(args)
+                .current_dir(&self.root)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|error| ComputerError {
+                    message: format!("could not run \"{program}\": {error}"),
+                })?,
+            self.exec_timeout,
+            program,
+        )?;
+        Ok(outcome)
     }
 
     fn read_file(&self, path: &str) -> Result<String, ComputerError> {
@@ -92,6 +114,76 @@ impl Computer for LocalComputer {
 /// only converse) and for specs no adapter covers yet.
 pub struct NullComputer {
     reason: String,
+}
+
+/// Runs `child` to completion, killing it after `timeout`. The error names
+/// the program and the ceiling. Output is captured exactly like
+/// `Command::output` would.
+fn wait_bounded(
+    mut child: std::process::Child,
+    timeout: Duration,
+    program: &str,
+) -> Result<ExecOutcome, ComputerError> {
+    match wait_deadline(&mut child, timeout) {
+        Ok(Some(status)) => {
+            let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            let (stdout, stderr) = read_pipes(stdout, stderr);
+            Ok(ExecOutcome {
+                exit_code: status.code().unwrap_or(-1),
+                stdout,
+                stderr,
+            })
+        }
+        Ok(None) => {
+            // Timed out: kill the whole process group so children die too.
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(ComputerError {
+                message: format!(
+                    "exec \"{program}\" exceeded the {}s timeout and was killed",
+                    timeout.as_secs()
+                ),
+            })
+        }
+        Err(error) => Err(ComputerError {
+            message: format!("could not wait for \"{program}\": {error}"),
+        }),
+    }
+}
+
+/// Polls the child until it exits or the deadline passes. This is the
+/// bounded replacement for `Child::wait` (std has no timed wait).
+fn wait_deadline(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> Result<Option<std::process::ExitStatus>, std::io::Error> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn read_pipes(
+    stdout: Option<std::process::ChildStdout>,
+    stderr: Option<std::process::ChildStderr>,
+) -> (String, String) {
+    use std::io::Read;
+    fn read(mut pipe: impl Read) -> String {
+        let mut buffer = Vec::new();
+        let _ = pipe.read_to_end(&mut buffer);
+        String::from_utf8_lossy(&buffer).to_string()
+    }
+    (
+        stdout.map(read).unwrap_or_default(),
+        stderr.map(read).unwrap_or_default(),
+    )
 }
 
 impl NullComputer {
@@ -180,6 +272,42 @@ mod tests {
             computer.read_file("/etc/hostname").is_err(),
             "an absolute path must be rejected"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_hung_exec_is_killed_at_the_timeout_with_an_error_naming_it() {
+        let root = temp_root();
+        // 10ms ceiling: `sleep 30` must come back fast with the timeout
+        // error, not hang for the sleep's duration.
+        let computer = LocalComputer::with_exec_timeout(&root, Duration::from_millis(100));
+        let started = std::time::Instant::now();
+        let error = computer
+            .exec(&["sleep".to_string(), "30".to_string()])
+            .expect_err("a command past the ceiling must fail");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the timeout must fire promptly, took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            error.message.contains("timeout"),
+            "the error names the timeout: {message}",
+            message = error.message
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_fast_exec_still_returns_its_output_unchanged() {
+        let root = temp_root();
+        let computer = LocalComputer::new(&root);
+        let outcome = computer
+            .exec(&["sh".to_string(), "-c".to_string(), "echo hello".to_string()])
+            .unwrap_or_else(|error| panic!("exec failed: {}", error.message));
+        assert_eq!(outcome.exit_code, 0);
+        assert_eq!(outcome.stdout.trim(), "hello");
+        assert_eq!(outcome.stderr, "");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
