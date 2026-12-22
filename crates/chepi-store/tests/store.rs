@@ -1057,3 +1057,26 @@ fn bus_measurements_count_chain_depth_turns_pair_and_hourly_sends() {
         2
     );
 }
+
+#[test]
+fn a_busy_database_waits_for_the_write_lock_instead_of_failing_at_once() {
+    let scratch = Scratch::new();
+    let db = scratch.0.join("chepi.db");
+    let store = Store::open(StoreConfig {
+        db_path: db.clone(),
+        state_dir: scratch.0.clone(),
+    })
+    .unwrap();
+    // A second connection holds the write lock: the store's connection
+    // must wait (busy_timeout) rather than error with `database is
+    // locked` at once.
+    let holder = rusqlite::Connection::open(&db).unwrap();
+    holder.pragma_update(None, "journal_mode", "WAL").unwrap();
+    holder.execute("BEGIN IMMEDIATE", []).unwrap();
+    let outcome = store.ping();
+    assert!(
+        outcome.is_ok(),
+        "the busy handler must wait for the lock: {outcome:?}"
+    );
+    holder.execute("ROLLBACK", []).unwrap();
+}

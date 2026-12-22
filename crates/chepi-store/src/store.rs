@@ -57,12 +57,23 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // A second writer (another daemon, a busy checkpoint) waits up to
+        // five seconds instead of failing with SQLITE_BUSY at once.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate::run(&conn)?;
         let transcripts = Transcripts::new(config.state_dir.clone());
         Ok(Self {
             config,
             conn: Mutex::new(conn),
             transcripts,
+        })
+    }
+
+    /// Liveness: answers whether the connection still executes a query.
+    pub fn ping(&self) -> Result<(), StoreError> {
+        self.with_conn(|conn| {
+            conn.query_row("SELECT 1", [], |_row| Ok(()))?;
+            Ok(())
         })
     }
 
