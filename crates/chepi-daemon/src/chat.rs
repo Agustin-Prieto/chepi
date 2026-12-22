@@ -179,11 +179,45 @@ pub fn start_work_run(
     );
 
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+    // What a panic-closed run needs to finalize (S5): the run task owns
+    // its own copies, so these clones exist only for the failure path.
+    let fail_state = Arc::clone(state);
     let state = Arc::clone(state);
     let run_bot = bot.clone();
     let run_work = work.clone();
+    let fail_bot = bot.clone();
+    let fail_work = work.clone();
+    let fail_origin = origin.clone();
     tokio::spawn(async move {
-        let outcome = run(state, run_bot, run_work, chat, content, origin).await;
+        // Panic isolation (package 3 S5): a panic inside the loop must not
+        // wedge the work `Running` until the next startup sweep — it
+        // becomes a failed run naming the panic.
+        let outcome = match tokio::task::spawn(async move {
+            run(state, run_bot, run_work, chat, content, origin).await
+        })
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(join_error) => {
+                let reason = match join_error.try_into_panic() {
+                    Ok(payload) => panic_message(&payload),
+                    Err(_) => "the run task was cancelled".to_string(),
+                };
+                // The loop never reached its own fail_run: close the run
+                // here so the work ends Failed and the bot is chattable.
+                let started = (fail_state.clock)();
+                fail_run(
+                    &fail_state,
+                    &fail_bot,
+                    &fail_work,
+                    started,
+                    Usage::default(),
+                    reason,
+                    fail_origin,
+                )
+                .await
+            }
+        };
         let _ = result_tx.send(outcome);
     });
     Ok(ChatStart {
@@ -743,5 +777,17 @@ fn persist_and_send(
 fn persist(state: &Arc<DaemonState>, work: &WorkId, now: u64, value: serde_json::Value) {
     if let Err(error) = state.store.append_transcript(work, &value, now) {
         tracing::error!("could not append to the transcript: {error}");
+    }
+}
+
+/// The error text for a run that panicked: the panic's message when it
+/// is a string or Display-able payload, else a generic marker.
+fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(text) = payload.downcast_ref::<String>() {
+        format!("the run panicked: {text}")
+    } else if let Some(text) = payload.downcast_ref::<&str>() {
+        format!("the run panicked: {text}")
+    } else {
+        "the run panicked".to_string()
     }
 }
