@@ -2,6 +2,9 @@
 name = "chepi-runtime"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Agent runtime: bindings over the strands SDK"
 
 [dependencies]
 chepi-core = { path = "../chepi-core" }

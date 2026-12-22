@@ -2,5 +2,8 @@
 name = "chepi-relay"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Delegation to external runtimes (placeholder)"
 
 [dependencies]

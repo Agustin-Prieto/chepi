@@ -2,5 +2,8 @@
 name = "chepi-core"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure domain: bots, catervas, works, routines, questions, bus guards"
 
 [dependencies]

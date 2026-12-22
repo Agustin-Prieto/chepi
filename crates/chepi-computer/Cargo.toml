@@ -2,5 +2,8 @@
 name = "chepi-computer"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Tool execution targets (placeholder; local, container, devbox)"
 
 [dependencies]
