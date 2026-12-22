@@ -17,7 +17,12 @@ impl Store {
                 "INSERT INTO chats (id, bot, turns, created_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(id) DO UPDATE SET bot = excluded.bot, turns = excluded.turns",
-                params![chat.id.as_str(), chat.bot.as_str(), chat.turns as i64, now_secs as i64],
+                params![
+                    chat.id.as_str(),
+                    chat.bot.as_str(),
+                    chat.turns as i64,
+                    now_secs as i64
+                ],
             )?;
             Ok(())
         })

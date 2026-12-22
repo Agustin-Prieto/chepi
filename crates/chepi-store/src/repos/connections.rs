@@ -78,7 +78,9 @@ impl Store {
 fn kind_columns(kind: &ConnectionKind) -> (&'static str, Option<&str>, Option<&str>) {
     match kind {
         ConnectionKind::OpenRouter => ("openrouter", None, None),
-        ConnectionKind::OpenAiCompatible { base_url } => ("openai_compatible", Some(base_url), None),
+        ConnectionKind::OpenAiCompatible { base_url } => {
+            ("openai_compatible", Some(base_url), None)
+        }
         ConnectionKind::Anthropic => ("anthropic", None, None),
         ConnectionKind::Unmapped(value) => ("unmapped", None, Some(value)),
     }
@@ -93,7 +95,9 @@ fn connection_from_row(row: &Row<'_>) -> Result<ProviderConnection, StoreError> 
         "openrouter" => ConnectionKind::OpenRouter,
         "openai_compatible" => ConnectionKind::OpenAiCompatible {
             base_url: base_url.ok_or_else(|| {
-                StoreError::new(format!("connection \"{id}\" is openai_compatible without a base_url"))
+                StoreError::new(format!(
+                    "connection \"{id}\" is openai_compatible without a base_url"
+                ))
             })?,
         },
         "anthropic" => ConnectionKind::Anthropic,

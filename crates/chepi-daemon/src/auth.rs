@@ -19,7 +19,8 @@ pub async fn require_token(
     next: Next,
 ) -> axum::response::Response {
     let authorized = bearer_matches(request.headers(), &state.token)
-        || (request.uri().path() == "/api/events" && query_token_matches(request.uri().query(), &state.token));
+        || (request.uri().path() == "/api/events"
+            && query_token_matches(request.uri().query(), &state.token));
     if !authorized {
         return ApiError::unauthorized().into_response();
     }
@@ -86,7 +87,10 @@ mod tests {
     fn query_token_parses_the_single_value() {
         assert_eq!(
             form_urlencoded("a=1&token=xyz"),
-            vec![("a".to_string(), "1".to_string()), ("token".to_string(), "xyz".to_string())]
+            vec![
+                ("a".to_string(), "1".to_string()),
+                ("token".to_string(), "xyz".to_string())
+            ]
         );
         assert!(query_token_matches(Some("token=xyz"), "xyz"));
         assert!(!query_token_matches(Some("token=xyz"), "zyx"));

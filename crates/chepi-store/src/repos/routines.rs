@@ -1,8 +1,8 @@
 //! The routines repository over the core `Routine` (§7): a scheduled job
 //! on a bot with its own on/off toggle.
 
-use chepi_core::routine::Routine;
 use chepi_core::ids::{BotId, RoutineId};
+use chepi_core::routine::Routine;
 
 use rusqlite::{Row, params};
 

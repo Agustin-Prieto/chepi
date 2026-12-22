@@ -18,7 +18,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("chepi-daemon: could not start the async runtime: {error}");
@@ -39,7 +42,10 @@ async fn serve(config: DaemonConfig) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let state = Arc::new(DaemonState::production(Arc::clone(&store), config.token.clone()));
+    let state = Arc::new(DaemonState::production(
+        Arc::clone(&store),
+        config.token.clone(),
+    ));
     // Works left Running by a previous daemon have no loop behind them;
     // failing them here keeps their bots chattable after a restart.
     if let Err(error) = chepi_daemon::sweep::sweep_stale_running_works(&state) {

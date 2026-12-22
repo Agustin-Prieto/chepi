@@ -124,19 +124,13 @@ pub fn deliver(
     .map_err(|error| error.message)?;
     Ok(BusAck {
         delivered: true,
-        detail: format!(
-            "delivered to \"{target_id}\" in thread \"{thread}\" (depth {depth})"
-        ),
+        detail: format!("delivered to \"{target_id}\" in thread \"{thread}\" (depth {depth})"),
     })
 }
 
 /// Peer check (S1): both bots are members of one caterva — the caterva is
 /// the default peer graph (§3). A bot with no caterva has no peers.
-fn is_peer(
-    state: &Arc<DaemonState>,
-    a: &BotId,
-    b: &BotId,
-) -> Result<bool, String> {
+fn is_peer(state: &Arc<DaemonState>, a: &BotId, b: &BotId) -> Result<bool, String> {
     let catervas = state
         .store
         .list_catervas()

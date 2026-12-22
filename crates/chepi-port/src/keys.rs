@@ -110,7 +110,11 @@ impl KeySource for FileKeySource {
     fn get(&self, service: &str, account: &str) -> Result<String, KeyError> {
         let path = self.path(service, account)?;
         let contents = fs::read_to_string(&path).map_err(|error| {
-            typed(service, account, format!("no key file at {}: {error}", path.display()))
+            typed(
+                service,
+                account,
+                format!("no key file at {}: {error}", path.display()),
+            )
         })?;
         refuse_readable(&path, service, account)?;
         // The file stores the key with one trailing newline; the key itself
@@ -121,8 +125,13 @@ impl KeySource for FileKeySource {
     fn set(&self, service: &str, account: &str, key: &str) -> Result<(), KeyError> {
         let path = self.path(service, account)?;
         let dir = path.parent().unwrap_or(&self.root);
-        fs::create_dir_all(dir)
-            .map_err(|error| typed(service, account, format!("could not create key dir: {error}")))?;
+        fs::create_dir_all(dir).map_err(|error| {
+            typed(
+                service,
+                account,
+                format!("could not create key dir: {error}"),
+            )
+        })?;
         // Create the file owner-only from the start: no world-readable
         // window on disk, even if the process dies between creation and the
         // first write.
@@ -133,7 +142,12 @@ impl KeySource for FileKeySource {
 
 /// Writes `contents` to `path` with owner-only permissions from creation.
 #[cfg(unix)]
-fn write_private(path: &Path, contents: String, service: &str, account: &str) -> Result<(), KeyError> {
+fn write_private(
+    path: &Path,
+    contents: String,
+    service: &str,
+    account: &str,
+) -> Result<(), KeyError> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut file = fs::OpenOptions::new()
@@ -142,18 +156,40 @@ fn write_private(path: &Path, contents: String, service: &str, account: &str) ->
         .truncate(true)
         .write(true)
         .open(path)
-        .map_err(|error| typed(service, account, format!("could not create key file: {error}")))?;
+        .map_err(|error| {
+            typed(
+                service,
+                account,
+                format!("could not create key file: {error}"),
+            )
+        })?;
     file.write_all(contents.as_bytes())
         .and_then(|_| file.sync_all())
-        .map_err(|error| typed(service, account, format!("could not write key file: {error}")))?;
+        .map_err(|error| {
+            typed(
+                service,
+                account,
+                format!("could not write key file: {error}"),
+            )
+        })?;
     Ok(())
 }
 
 /// Non-Unix fallback: no mode bit to set at creation.
 #[cfg(not(unix))]
-fn write_private(path: &Path, contents: String, service: &str, account: &str) -> Result<(), KeyError> {
-    fs::write(path, contents)
-        .map_err(|error| typed(service, account, format!("could not write key file: {error}")))
+fn write_private(
+    path: &Path,
+    contents: String,
+    service: &str,
+    account: &str,
+) -> Result<(), KeyError> {
+    fs::write(path, contents).map_err(|error| {
+        typed(
+            service,
+            account,
+            format!("could not write key file: {error}"),
+        )
+    })
 }
 
 /// Refuses a group- or world-readable key file.
@@ -161,7 +197,13 @@ fn write_private(path: &Path, contents: String, service: &str, account: &str) ->
 fn refuse_readable(path: &Path, service: &str, account: &str) -> Result<(), KeyError> {
     use std::os::unix::fs::PermissionsExt;
     let mode = fs::metadata(path)
-        .map_err(|error| typed(service, account, format!("could not stat key file: {error}")))?
+        .map_err(|error| {
+            typed(
+                service,
+                account,
+                format!("could not stat key file: {error}"),
+            )
+        })?
         .permissions()
         .mode();
     if mode & 0o077 != 0 {
@@ -194,7 +236,8 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|since| since.subsec_nanos())
                 .unwrap_or(0);
-            let dir = std::env::temp_dir().join(format!("chepi-keys-test-{unique}-{}", std::process::id()));
+            let dir = std::env::temp_dir()
+                .join(format!("chepi-keys-test-{unique}-{}", std::process::id()));
             fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
@@ -220,7 +263,10 @@ mod tests {
 
         assert_eq!(source.get("openrouter", "default").unwrap(), "sk-or-test");
         #[cfg(unix)]
-        assert_eq!(file_mode(&scratch.0.join("openrouter").join("default")), 0o600);
+        assert_eq!(
+            file_mode(&scratch.0.join("openrouter").join("default")),
+            0o600
+        );
     }
 
     /// The file must never exist world-readable, not even briefly: the mode
@@ -233,12 +279,17 @@ mod tests {
         let source = FileKeySource::new(scratch.0.clone());
         source.set("openrouter", "default", "sk-or-test").unwrap();
         // Overwrite through the public API: mode must stay 0600.
-        source.set("openrouter", "default", "sk-or-rotated").unwrap();
+        source
+            .set("openrouter", "default", "sk-or-rotated")
+            .unwrap();
         assert_eq!(
             file_mode(&scratch.0.join("openrouter").join("default")),
             0o600
         );
-        assert_eq!(source.get("openrouter", "default").unwrap(), "sk-or-rotated");
+        assert_eq!(
+            source.get("openrouter", "default").unwrap(),
+            "sk-or-rotated"
+        );
     }
 
     #[cfg(unix)]
@@ -283,7 +334,11 @@ mod tests {
         // [`KeyError`] naming the service, never a panic and never the key.
         let result = KeyringKeySource::new().get("chepi-port-test", "no-such-account");
         if let Err(error) = result {
-            assert!(error.message.contains("chepi-port-test"), "{}", error.message);
+            assert!(
+                error.message.contains("chepi-port-test"),
+                "{}",
+                error.message
+            );
         }
     }
 
@@ -291,7 +346,9 @@ mod tests {
     fn debug_output_never_carries_a_key() {
         let scratch = Scratch::new();
         let source = FileKeySource::new(scratch.0.clone());
-        source.set("openrouter", "default", "sk-or-very-secret").unwrap();
+        source
+            .set("openrouter", "default", "sk-or-very-secret")
+            .unwrap();
         assert!(!format!("{source:?}").contains("sk-or-very-secret"));
         assert!(!format!("{:?}", KeyringKeySource).contains("sk-or-very-secret"));
     }

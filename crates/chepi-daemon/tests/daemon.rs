@@ -15,19 +15,19 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use futures::StreamExt;
 use serde_json::{Value, json};
-use strands::models::streaming::Usage as ModelUsage;
 use strands::models::Model;
+use strands::models::streaming::Usage as ModelUsage;
 use strands::testing::{MockModel, MockTurn};
 use strands::types::{ContentBlock, ToolUseBlock};
 use tower::ServiceExt;
 
+use chepi_core::domain::{Work, WorkStatus};
+use chepi_core::ids::{BotId, RoutineId, WorkId};
+use chepi_daemon::ModelSeam;
 use chepi_daemon::config::DaemonConfig;
 use chepi_daemon::hub::Hub;
 use chepi_daemon::routes::router;
 use chepi_daemon::state::{ConnectionTestOutcome, DaemonState};
-use chepi_daemon::ModelSeam;
-use chepi_core::domain::{Work, WorkStatus};
-use chepi_core::ids::{BotId, RoutineId, WorkId};
 use chepi_port::computer::Computer;
 use chepi_port::fakes::{FakeComputer, FakeKeySource};
 use chepi_runtime::Clock;
@@ -43,7 +43,8 @@ static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
 impl Scratch {
     fn new() -> Self {
         let n = SCRATCH_SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("chepi-daemon-test-{}-{n}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("chepi-daemon-test-{}-{n}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         Self(dir)
     }
@@ -170,7 +171,12 @@ async fn json_body(response: axum::response::Response) -> Value {
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
-async fn send_json(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+async fn send_json(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let response = send(app, request(method, uri, Some(TOKEN), body)).await;
     let status = response.status();
     (status, json_body(response).await)
@@ -196,7 +202,10 @@ fn spawn_sse_reader(
             .to_str()
             .unwrap()
             .to_string();
-        assert!(content_type.starts_with("text/event-stream"), "{content_type}");
+        assert!(
+            content_type.starts_with("text/event-stream"),
+            "{content_type}"
+        );
 
         let mut stream = response.into_body().into_data_stream();
         let mut buffer = String::new();
@@ -298,7 +307,11 @@ async fn sse_accepts_the_token_as_a_query_parameter() {
     let missing = send(&h.app, request("GET", "/api/events", None, None)).await;
     assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
 
-    let ok = send(&h.app, request("GET", "/api/events?token=test-token", None, None)).await;
+    let ok = send(
+        &h.app,
+        request("GET", "/api/events?token=test-token", None, None),
+    )
+    .await;
     assert_eq!(ok.status(), StatusCode::OK);
     let header_ok = send(&h.app, request("GET", "/api/events", Some(TOKEN), None)).await;
     assert_eq!(header_ok.status(), StatusCode::OK);
@@ -442,7 +455,11 @@ async fn chat_streams_sse_in_order_and_persists_rows_and_transcript() {
     assert_eq!(done["message"]["role"], "assistant");
 
     // Timeline rows persisted: the user turn and the assistant reply.
-    let messages = h.state.store.list_messages(Some(&BotId::new(&bot_id))).unwrap();
+    let messages = h
+        .state
+        .store
+        .list_messages(Some(&BotId::new(&bot_id)))
+        .unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0].role.as_str(), "user");
     assert_eq!(messages[0].text, "hi there");
@@ -462,7 +479,13 @@ async fn chat_streams_sse_in_order_and_persists_rows_and_transcript() {
     let (status, body) = send_json(&h.app, "GET", &format!("/api/works/{}", work.id), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "done");
-    assert!(body["transcript"].as_array().map(|t| !t.is_empty()).unwrap_or(false), "{body}");
+    assert!(
+        body["transcript"]
+            .as_array()
+            .map(|t| !t.is_empty())
+            .unwrap_or(false),
+        "{body}"
+    );
 
     // A chat run is recorded as one run today.
     let (_, usage) = send_json(&h.app, "GET", "/api/usage?period=today", None).await;
@@ -480,10 +503,9 @@ async fn chat_streams_sse_in_order_and_persists_rows_and_transcript() {
 /// work.finished payload — and the usage/runs APIs read them back.
 #[tokio::test]
 async fn chat_records_real_token_usage_in_the_ledger_apis_and_wire() {
-    let h = Harness::new(seam(
-        MockModel::new()
-            .with_turn(MockTurn::text("hello from the fake model").with_usage(ModelUsage::new(120, 30, 150))),
-    ));
+    let h = Harness::new(seam(MockModel::new().with_turn(
+        MockTurn::text("hello from the fake model").with_usage(ModelUsage::new(120, 30, 150)),
+    )));
     let bot_id = create_bot(&h, "Engineer", json!([])).await;
 
     let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -526,7 +548,11 @@ async fn chat_records_real_token_usage_in_the_ledger_apis_and_wire() {
     assert_eq!(usage["tokens_out"], 30, "{usage}");
     assert_eq!(usage["cost"], 0.0, "{usage}");
     assert_eq!(usage["runs"], 1, "{usage}");
-    assert_eq!(usage["per_bot"][bot_id.as_str()]["tokens_in"], 120, "{usage}");
+    assert_eq!(
+        usage["per_bot"][bot_id.as_str()]["tokens_in"],
+        120,
+        "{usage}"
+    );
     assert_eq!(usage["per_bot"][bot_id.as_str()]["runs"], 1, "{usage}");
 
     // GET /api/runs: the run row with origin, model, tokens and outcome.
@@ -550,7 +576,11 @@ async fn chat_records_real_token_usage_in_the_ledger_apis_and_wire() {
     // run's total.
     let (status, work) = send_json(&h.app, "GET", &format!("/api/works/{work_id}"), None).await;
     assert_eq!(status, StatusCode::OK, "{work}");
-    assert_eq!(work["started_at"].as_str().unwrap().len() >= 10, true, "{work}");
+    assert_eq!(
+        work["started_at"].as_str().unwrap().len() >= 10,
+        true,
+        "{work}"
+    );
     assert!(work["finished_at"].is_string(), "{work}");
     assert_eq!(work["usage"]["tokens_in"], 120, "{work}");
     assert_eq!(work["usage"]["tokens_out"], 30, "{work}");
@@ -576,7 +606,11 @@ async fn chat_records_real_token_usage_in_the_ledger_apis_and_wire() {
     assert_eq!(run_row[0].usage.output_tokens, 30);
     assert_eq!(run_row[0].origin.as_deref(), Some("chat"));
     assert_eq!(run_row[0].model.as_deref(), Some("nan/large"));
-    let messages = h.state.store.list_messages(Some(&BotId::new(&bot_id))).unwrap();
+    let messages = h
+        .state
+        .store
+        .list_messages(Some(&BotId::new(&bot_id)))
+        .unwrap();
     assert_eq!(messages[1].role.as_str(), "assistant");
     assert_eq!(messages[1].usage.input_tokens, 120);
     assert_eq!(messages[1].usage.output_tokens, 30);
@@ -606,11 +640,9 @@ async fn a_routine_run_records_origin_routine_in_the_runs_api() {
 // ── Questions (S3 + runtime permission gate) ───────────────
 
 fn exec_turn(id: &str) -> MockTurn {
-    MockTurn::content([strands::types::ContentBlock::ToolUse(strands::types::ToolUseBlock::new(
-        "exec",
-        id,
-        json!({"command": ["echo", "hi"]}),
-    ))])
+    MockTurn::content([strands::types::ContentBlock::ToolUse(
+        strands::types::ToolUseBlock::new("exec", id, json!({"command": ["echo", "hi"]})),
+    )])
 }
 
 // ── Conversation memory (v1.5 S3, design §6 session.rs) ────
@@ -677,7 +709,10 @@ async fn a_routine_work_runs_in_its_own_session() {
     wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
 
     // The work's session exists and is not the chat session.
-    let work_id = h.state.store.list_works(None).unwrap()[0].id.as_str().to_string();
+    let work_id = h.state.store.list_works(None).unwrap()[0]
+        .id
+        .as_str()
+        .to_string();
     let keys = h.state.store.kv_list("").unwrap();
     assert!(
         keys.iter().any(|key| key.contains(&work_id)),
@@ -698,7 +733,10 @@ async fn a_routine_work_runs_in_its_own_session() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let keys = h.state.store.kv_list("").unwrap();
-    assert!(keys.iter().any(|key| key.contains("chat-engineer")), "{keys:?}");
+    assert!(
+        keys.iter().any(|key| key.contains("chat-engineer")),
+        "{keys:?}"
+    );
 }
 
 // ── "Always allow for this bot" persists trust (v1.5 S2) ───
@@ -743,7 +781,12 @@ async fn answering_always_persists_the_tool_policy_auto() {
     assert_eq!(h.computer.commands().len(), 1);
 
     // The bot now trusts the tool: the binding policy is auto.
-    let bot = h.state.store.get_bot(&BotId::new(&bot_id)).unwrap().unwrap();
+    let bot = h
+        .state
+        .store
+        .get_bot(&BotId::new(&bot_id))
+        .unwrap()
+        .unwrap();
     assert_eq!(
         bot.tools.iter().find(|b| b.tool == "exec").unwrap().policy,
         chepi_core::domain::PermissionPolicy::Auto,
@@ -785,7 +828,12 @@ async fn answering_allow_once_leaves_the_policy_untouched() {
     assert_eq!(chat_status, StatusCode::OK, "{chat_body}");
 
     // The policy is still ask.
-    let bot = h.state.store.get_bot(&BotId::new(&bot_id)).unwrap().unwrap();
+    let bot = h
+        .state
+        .store
+        .get_bot(&BotId::new(&bot_id))
+        .unwrap()
+        .unwrap();
     assert_eq!(
         bot.tools.iter().find(|b| b.tool == "exec").unwrap().policy,
         chepi_core::domain::PermissionPolicy::Ask,
@@ -853,7 +901,10 @@ async fn the_state_api_carries_open_questions_with_their_input() {
     assert_eq!(question["id"], question_id.as_str());
     assert_eq!(question["bot_id"], bot_id.as_str());
     assert_eq!(question["kind"], "exec");
-    assert!(question["title"].as_str().unwrap().contains("Approve"), "{question}");
+    assert!(
+        question["title"].as_str().unwrap().contains("Approve"),
+        "{question}"
+    );
     // The structured input the card renders.
     assert_eq!(
         serde_json::from_str::<Value>(question["command"].as_str().unwrap()).unwrap(),
@@ -880,7 +931,12 @@ async fn the_state_api_carries_open_questions_with_their_input() {
         .1;
     assert_eq!(created["question"]["id"], question_id.as_str(), "{created}");
     assert_eq!(created["question"]["kind"], "exec");
-    assert!(created["question"]["title"].as_str().unwrap().contains("Approve"));
+    assert!(
+        created["question"]["title"]
+            .as_str()
+            .unwrap()
+            .contains("Approve")
+    );
     assert_eq!(
         serde_json::from_str::<Value>(created["question"]["command"].as_str().unwrap()).unwrap(),
         json!({"command": ["echo", "hi"]}),
@@ -947,7 +1003,10 @@ async fn a_permission_question_pauses_the_loop_until_answered() {
     };
 
     // The loop is paused: nothing executed yet, the work runs.
-    assert!(h.computer.commands().is_empty(), "no execution before the decision");
+    assert!(
+        h.computer.commands().is_empty(),
+        "no execution before the decision"
+    );
     let (_, running) = send_json(&h.app, "GET", "/api/works?status=running", None).await;
     assert_eq!(running.as_array().unwrap().len(), 1, "{running}");
     assert_eq!(running[0]["status"], "running");
@@ -977,7 +1036,11 @@ async fn a_permission_question_pauses_the_loop_until_answered() {
     let kinds: Vec<&str> = events.iter().map(|(k, _)| k.as_str()).collect();
     assert!(kinds.contains(&"question.created"), "{kinds:?}");
     assert!(kinds.contains(&"question.answered"), "{kinds:?}");
-    let created = &events.iter().find(|(k, _)| k == "question.created").unwrap().1;
+    let created = &events
+        .iter()
+        .find(|(k, _)| k == "question.created")
+        .unwrap()
+        .1;
     assert_eq!(created["question"]["id"], question_id.as_str());
     assert_eq!(created["bot_id"], bot_id.as_str());
     assert_eq!(created["question"]["kind"], "exec");
@@ -1343,7 +1406,11 @@ async fn a_due_routine_fires_and_persists_origin_routine_rows() {
 
     // Timeline rows: the label as the user instruction, the reply — both
     // with the routine origin (design §7).
-    let messages = h.state.store.list_messages(Some(&BotId::new(&bot_id))).unwrap();
+    let messages = h
+        .state
+        .store
+        .list_messages(Some(&BotId::new(&bot_id)))
+        .unwrap();
     assert_eq!(messages.len(), 2, "{messages:?}");
     assert_eq!(messages[0].origin.as_str(), "routine");
     assert_eq!(messages[0].role.as_str(), "user");
@@ -1359,7 +1426,12 @@ async fn a_due_routine_fires_and_persists_origin_routine_rows() {
     // origin on work.finished.
     let events = reader.await.unwrap();
     let kinds: Vec<&str> = events.iter().map(|(k, _)| k.as_str()).collect();
-    for kind in ["work.started", "message.delta", "message.done", "usage.updated"] {
+    for kind in [
+        "work.started",
+        "message.delta",
+        "message.done",
+        "usage.updated",
+    ] {
         assert!(kinds.contains(&kind), "missing {kind} in {kinds:?}");
     }
     let finished = &events.iter().find(|(k, _)| k == "work.finished").unwrap().1;
@@ -1467,7 +1539,10 @@ async fn a_routine_skips_a_disabled_or_brainless_bot_without_advancing_last_run(
     assert_eq!(status, StatusCode::OK);
     assert_eq!(chepi_daemon::scheduler::tick(&h.state).unwrap(), 1);
     wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
-    assert_eq!(routine_last_run(&h, &engineer_routine), Some((h.state.clock)()));
+    assert_eq!(
+        routine_last_run(&h, &engineer_routine),
+        Some((h.state.clock)())
+    );
     assert_eq!(routine_last_run(&h, &brainless_routine), None);
 }
 
@@ -1668,12 +1743,7 @@ async fn a_tool_run_flows_end_to_end_from_api_to_sse_transcript_and_works() {
         MockTurn::text("all done"),
     ]);
     let h = Harness::new(seam(model));
-    let bot_id = create_bot(
-        &h,
-        "Engineer",
-        json!([{"tool": "exec", "policy": "auto"}]),
-    )
-    .await;
+    let bot_id = create_bot(&h, "Engineer", json!([{"tool": "exec", "policy": "auto"}])).await;
 
     let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> = {
@@ -1738,7 +1808,10 @@ async fn a_tool_run_flows_end_to_end_from_api_to_sse_transcript_and_works() {
 
     // The tool executed through the Computer port.
     let execs = h.computer.commands();
-    assert_eq!(execs, &[vec!["echo".to_string(), "hello-cheypi".to_string()]]);
+    assert_eq!(
+        execs,
+        &[vec!["echo".to_string(), "hello-cheypi".to_string()]]
+    );
 
     // The work endpoints: nothing running, the run recorded with its
     // transcript, both through the API.
@@ -1751,8 +1824,14 @@ async fn a_tool_run_flows_end_to_end_from_api_to_sse_transcript_and_works() {
     let transcript = work["transcript"].as_array().unwrap();
     assert!(transcript.len() >= 3, "transcript: {transcript:?}");
     let transcript_str = serde_json::to_string(transcript).unwrap();
-    assert!(transcript_str.contains("exec"), "transcript: {transcript_str}");
-    assert!(transcript_str.contains("all done"), "transcript: {transcript_str}");
+    assert!(
+        transcript_str.contains("exec"),
+        "transcript: {transcript_str}"
+    );
+    assert!(
+        transcript_str.contains("all done"),
+        "transcript: {transcript_str}"
+    );
 
     // The audit log carries the tool execution for this run.
     let (status, audit) = send_json(&h.app, "GET", "/api/audit", None).await;
@@ -1911,8 +1990,14 @@ fn tool_result_text(request: &strands::models::ModelRequest) -> Option<String> {
 #[tokio::test]
 async fn the_bus_handler_delivers_to_a_peer_and_fires_its_work() {
     let h = Harness::new(simple_model());
-    h.state.store.put_bot(&brainy_bot("a", true), (h.state.clock)()).unwrap();
-    h.state.store.put_bot(&brainy_bot("b", true), (h.state.clock)()).unwrap();
+    h.state
+        .store
+        .put_bot(&brainy_bot("a", true), (h.state.clock)())
+        .unwrap();
+    h.state
+        .store
+        .put_bot(&brainy_bot("b", true), (h.state.clock)())
+        .unwrap();
     put_caterva(&h, "home", &["a", "b"]);
 
     let ack = bus::deliver(
@@ -1948,9 +2033,18 @@ async fn the_bus_handler_delivers_to_a_peer_and_fires_its_work() {
 #[tokio::test]
 async fn the_bus_handler_denies_a_target_outside_the_senders_caterva() {
     let h = Harness::new(simple_model());
-    h.state.store.put_bot(&brainy_bot("a", true), (h.state.clock)()).unwrap();
-    h.state.store.put_bot(&brainy_bot("b", true), (h.state.clock)()).unwrap();
-    h.state.store.put_bot(&brainy_bot("c", true), (h.state.clock)()).unwrap();
+    h.state
+        .store
+        .put_bot(&brainy_bot("a", true), (h.state.clock)())
+        .unwrap();
+    h.state
+        .store
+        .put_bot(&brainy_bot("b", true), (h.state.clock)())
+        .unwrap();
+    h.state
+        .store
+        .put_bot(&brainy_bot("c", true), (h.state.clock)())
+        .unwrap();
     // a's caterva has only a; b sits in another caterva; c in none.
     put_caterva(&h, "home", &["a"]);
     put_caterva(&h, "away", &["b"]);
@@ -1967,13 +2061,28 @@ async fn the_bus_handler_denies_a_target_outside_the_senders_caterva() {
 #[tokio::test]
 async fn the_bus_handler_denies_a_disabled_brainless_or_busy_target() {
     let h = Harness::new(simple_model());
-    h.state.store.put_bot(&brainy_bot("a", true), (h.state.clock)()).unwrap();
-    h.state.store.put_bot(&brainy_bot("off", false), (h.state.clock)()).unwrap();
-    h.state.store.put_bot(&brainy_bot("brainless-off-b", true), (h.state.clock)()).unwrap();
+    h.state
+        .store
+        .put_bot(&brainy_bot("a", true), (h.state.clock)())
+        .unwrap();
+    h.state
+        .store
+        .put_bot(&brainy_bot("off", false), (h.state.clock)())
+        .unwrap();
+    h.state
+        .store
+        .put_bot(&brainy_bot("brainless-off-b", true), (h.state.clock)())
+        .unwrap();
     let mut brainless = brainy_bot("brainless", true);
     brainless.brain = None;
-    h.state.store.put_bot(&brainless, (h.state.clock)()).unwrap();
-    h.state.store.put_bot(&brainy_bot("busy", true), (h.state.clock)()).unwrap();
+    h.state
+        .store
+        .put_bot(&brainless, (h.state.clock)())
+        .unwrap();
+    h.state
+        .store
+        .put_bot(&brainy_bot("busy", true), (h.state.clock)())
+        .unwrap();
     put_caterva(&h, "home", &["a", "off", "brainless", "busy"]);
 
     h.state
@@ -1989,11 +2098,26 @@ async fn the_bus_handler_denies_a_disabled_brainless_or_busy_target() {
         .unwrap();
 
     let origin = RunOrigin::Chat;
-    let result = bus::deliver(&h.state, &BotId::new("a"), bus_request("off", "hi"), &origin);
+    let result = bus::deliver(
+        &h.state,
+        &BotId::new("a"),
+        bus_request("off", "hi"),
+        &origin,
+    );
     assert_denied(&h, result, "is disabled", "off");
-    let result = bus::deliver(&h.state, &BotId::new("a"), bus_request("brainless", "hi"), &origin);
+    let result = bus::deliver(
+        &h.state,
+        &BotId::new("a"),
+        bus_request("brainless", "hi"),
+        &origin,
+    );
     assert_denied(&h, result, "has no brain", "brainless");
-    let result = bus::deliver(&h.state, &BotId::new("a"), bus_request("busy", "hi"), &origin);
+    let result = bus::deliver(
+        &h.state,
+        &BotId::new("a"),
+        bus_request("busy", "hi"),
+        &origin,
+    );
     // The busy target already carries its running work, so only the
     // no-record invariant applies here.
     let error = result.unwrap_err();
@@ -2006,8 +2130,14 @@ async fn the_bus_handler_denies_a_disabled_brainless_or_busy_target() {
 #[tokio::test]
 async fn the_bus_handler_denies_at_the_chain_depth_limit() {
     let h = Harness::new(simple_model());
-    h.state.store.put_bot(&brainy_bot("a", true), (h.state.clock)()).unwrap();
-    h.state.store.put_bot(&brainy_bot("b", true), (h.state.clock)()).unwrap();
+    h.state
+        .store
+        .put_bot(&brainy_bot("a", true), (h.state.clock)())
+        .unwrap();
+    h.state
+        .store
+        .put_bot(&brainy_bot("b", true), (h.state.clock)())
+        .unwrap();
     put_caterva(&h, "home", &["a", "b"]);
 
     // The sender's run was triggered by a bus message at depth 2, so its
@@ -2042,7 +2172,10 @@ async fn the_bus_handler_denies_at_the_chain_depth_limit() {
 async fn the_bus_handler_denies_at_the_thread_turns_limit() {
     let h = Harness::new(simple_model());
     for id in ["a", "b", "c", "d"] {
-        h.state.store.put_bot(&brainy_bot(id, true), (h.state.clock)()).unwrap();
+        h.state
+            .store
+            .put_bot(&brainy_bot(id, true), (h.state.clock)())
+            .unwrap();
     }
     put_caterva(&h, "home", &["a", "b", "c", "d"]);
     let now = (h.state.clock)();
@@ -2070,8 +2203,21 @@ async fn the_bus_handler_denies_at_the_thread_turns_limit() {
     let error = result.unwrap_err();
     assert!(error.contains("turns per thread"), "{error}");
     assert!(error.contains("40 of 40"), "{error}");
-    assert!(h.state.store.list_bus_messages(Some("t-full")).unwrap().len() == 40);
-    assert!(h.state.store.list_works(Some(&BotId::new("b"))).unwrap().is_empty());
+    assert!(
+        h.state
+            .store
+            .list_bus_messages(Some("t-full"))
+            .unwrap()
+            .len()
+            == 40
+    );
+    assert!(
+        h.state
+            .store
+            .list_works(Some(&BotId::new("b")))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// Pair rate (S4): ten messages exchanged by the pair in the current hour
@@ -2081,7 +2227,10 @@ async fn the_bus_handler_denies_at_the_thread_turns_limit() {
 async fn the_bus_handler_denies_at_the_pair_rate_limit_and_honors_the_window() {
     let h = Harness::new(simple_model());
     for id in ["a", "b", "c"] {
-        h.state.store.put_bot(&brainy_bot(id, true), (h.state.clock)()).unwrap();
+        h.state
+            .store
+            .put_bot(&brainy_bot(id, true), (h.state.clock)())
+            .unwrap();
     }
     put_caterva(&h, "home", &["a", "b", "c"]);
     let now = (h.state.clock)();
@@ -2108,7 +2257,13 @@ async fn the_bus_handler_denies_at_the_pair_rate_limit_and_honors_the_window() {
     let error = result.unwrap_err();
     assert!(error.contains("rate per pair"), "{error}");
     assert!(error.contains("10 of 10"), "{error}");
-    assert!(h.state.store.list_works(Some(&BotId::new("b"))).unwrap().is_empty());
+    assert!(
+        h.state
+            .store
+            .list_works(Some(&BotId::new("b")))
+            .unwrap()
+            .is_empty()
+    );
 
     // The window: one message the pair exchanged before the current hour
     // began does not count — nine recent ones stay under the limit.
@@ -2153,7 +2308,10 @@ async fn the_bus_handler_denies_at_the_pair_rate_limit_and_honors_the_window() {
 async fn the_bus_handler_denies_at_the_senders_hourly_cap() {
     let h = Harness::new(simple_model());
     for id in ["a", "b", "c"] {
-        h.state.store.put_bot(&brainy_bot(id, true), (h.state.clock)()).unwrap();
+        h.state
+            .store
+            .put_bot(&brainy_bot(id, true), (h.state.clock)())
+            .unwrap();
     }
     put_caterva(&h, "home", &["a", "b", "c"]);
     let now = (h.state.clock)();
@@ -2180,7 +2338,13 @@ async fn the_bus_handler_denies_at_the_senders_hourly_cap() {
     let error = result.unwrap_err();
     assert!(error.contains("hourly cap"), "{error}");
     assert!(error.contains("30 of 30"), "{error}");
-    assert!(h.state.store.list_works(Some(&BotId::new("b"))).unwrap().is_empty());
+    assert!(
+        h.state
+            .store
+            .list_works(Some(&BotId::new("b")))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// End to end (S6): A's scripted run calls `send_to_bot`; the target's
@@ -2197,7 +2361,12 @@ async fn a_send_to_bot_delivery_fires_the_peers_work_with_the_bot_origin() {
         ("engineer", model_a.clone()),
         ("reviewer", model_b),
     ]));
-    let a_id = create_bot(&h, "Engineer", json!([{"tool": "send_to_bot", "policy": "auto"}])).await;
+    let a_id = create_bot(
+        &h,
+        "Engineer",
+        json!([{"tool": "send_to_bot", "policy": "auto"}]),
+    )
+    .await;
     let b_id = create_bot(&h, "Reviewer", json!([])).await;
 
     let stop: Arc<dyn Fn(&(String, Value)) -> bool + Send + Sync> =
@@ -2232,11 +2401,19 @@ async fn a_send_to_bot_delivery_fires_the_peers_work_with_the_bot_origin() {
     // the reply both carry the work origin (the messages table CHECK is
     // chat|routine|work — the runs carry "bot").
     wait_until(|| {
-        let messages = h.state.store.list_messages(Some(&BotId::new(&b_id))).unwrap();
+        let messages = h
+            .state
+            .store
+            .list_messages(Some(&BotId::new(&b_id)))
+            .unwrap();
         messages.len() == 2 && messages[1].text == "reviewed, looks good"
     })
     .await;
-    let messages = h.state.store.list_messages(Some(&BotId::new(&b_id))).unwrap();
+    let messages = h
+        .state
+        .store
+        .list_messages(Some(&BotId::new(&b_id)))
+        .unwrap();
     assert_eq!(messages[0].origin.as_str(), "work");
     assert_eq!(messages[0].role.as_str(), "user");
     assert_eq!(messages[0].text, "please review notes.md");
@@ -2248,17 +2425,24 @@ async fn a_send_to_bot_delivery_fires_the_peers_work_with_the_bot_origin() {
     wait_until(|| h.state.store.running_works().unwrap().is_empty()).await;
     let runs = h.state.store.list_runs(None).unwrap();
     assert_eq!(
-        runs.iter().filter(|run| run.origin.as_deref() == Some("bot")).count(),
+        runs.iter()
+            .filter(|run| run.origin.as_deref() == Some("bot"))
+            .count(),
         1,
         "{runs:?}"
     );
     assert_eq!(
-        runs.iter().filter(|run| run.origin.as_deref() == Some("chat")).count(),
+        runs.iter()
+            .filter(|run| run.origin.as_deref() == Some("chat"))
+            .count(),
         1,
         "{runs:?}"
     );
     assert_eq!(
-        runs.iter().find(|run| run.origin.as_deref() == Some("bot")).unwrap().bot,
+        runs.iter()
+            .find(|run| run.origin.as_deref() == Some("bot"))
+            .unwrap()
+            .bot,
         BotId::new(&b_id)
     );
 
@@ -2286,7 +2470,10 @@ async fn a_send_to_bot_delivery_fires_the_peers_work_with_the_bot_origin() {
     assert_eq!(finished["bot_id"], b_id.as_str(), "{finished}");
     assert_eq!(finished["from_bot"], a_id.as_str(), "{finished}");
     assert_eq!(finished["result"]["status"], "done", "{finished}");
-    assert_eq!(finished["result"]["text"], "reviewed, looks good", "{finished}");
+    assert_eq!(
+        finished["result"]["text"], "reviewed, looks good",
+        "{finished}"
+    );
 }
 
 /// End to end: a target in another caterva is denied by the bus handler
@@ -2298,7 +2485,12 @@ async fn a_send_to_bot_to_an_outside_caterva_is_denied_to_the_model() {
         MockTurn::text("they are not one of us"),
     ]);
     let h = Harness::new(seam_per_bot(vec![("engineer", model_a.clone())]));
-    let a_id = create_bot(&h, "Engineer", json!([{"tool": "send_to_bot", "policy": "auto"}])).await;
+    let a_id = create_bot(
+        &h,
+        "Engineer",
+        json!([{"tool": "send_to_bot", "policy": "auto"}]),
+    )
+    .await;
     let b_id = create_bot_in(&h, "Outsider", "away", json!([])).await;
 
     let (status, body) = send_json(
@@ -2313,7 +2505,13 @@ async fn a_send_to_bot_to_an_outside_caterva_is_denied_to_the_model() {
 
     // Nothing was recorded, nothing fired on the target.
     assert!(h.state.store.list_bus_messages(None).unwrap().is_empty());
-    assert!(h.state.store.list_works(Some(&BotId::new(&b_id))).unwrap().is_empty());
+    assert!(
+        h.state
+            .store
+            .list_works(Some(&BotId::new(&b_id)))
+            .unwrap()
+            .is_empty()
+    );
 
     // The denial reached the sender's model: the tool result names the
     // peer check.
@@ -2340,8 +2538,18 @@ async fn a_bus_reply_continues_the_same_thread_at_depth_plus_one() {
         ("reviewer", model_b),
         ("fixer", MockModel::new().with_turn("on it")),
     ]));
-    let _a = create_bot(&h, "Engineer", json!([{"tool": "send_to_bot", "policy": "auto"}])).await;
-    let _b = create_bot(&h, "Reviewer", json!([{"tool": "send_to_bot", "policy": "auto"}])).await;
+    let _a = create_bot(
+        &h,
+        "Engineer",
+        json!([{"tool": "send_to_bot", "policy": "auto"}]),
+    )
+    .await;
+    let _b = create_bot(
+        &h,
+        "Reviewer",
+        json!([{"tool": "send_to_bot", "policy": "auto"}]),
+    )
+    .await;
     let c_id = create_bot(&h, "Fixer", json!([])).await;
 
     let (status, _) = send_json(
@@ -2364,7 +2572,11 @@ async fn a_bus_reply_continues_the_same_thread_at_depth_plus_one() {
 
     // C received the continuation on its timeline.
     wait_until(|| {
-        let messages = h.state.store.list_messages(Some(&BotId::new(&c_id))).unwrap();
+        let messages = h
+            .state
+            .store
+            .list_messages(Some(&BotId::new(&c_id)))
+            .unwrap();
         !messages.is_empty() && messages[0].text == "continuing the thread"
     })
     .await;

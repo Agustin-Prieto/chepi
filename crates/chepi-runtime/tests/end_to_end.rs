@@ -121,7 +121,9 @@ async fn ask_allow_runs_the_tool_and_records_everything() {
     let runtime = Arc::new(runtime);
     let run_work = work();
     let task = tokio::spawn(async move {
-        Arc::clone(&runtime).execute(&run_work, "run echo for me").await
+        Arc::clone(&runtime)
+            .execute(&run_work, "run echo for me")
+            .await
     });
 
     // The loop suspends on the question.
@@ -130,11 +132,25 @@ async fn ask_allow_runs_the_tool_and_records_everything() {
     assert_eq!(question.tool, "exec");
     assert_eq!(question.bot, BotId::new("b1"));
     assert_eq!(question.work, Some(WorkId::new("w1")));
-    assert!(question.prompt.contains("Approve \"exec\""), "{}", question.prompt);
-    assert!(question.prompt.contains("hello-cheypi"), "{}", question.prompt);
+    assert!(
+        question.prompt.contains("Approve \"exec\""),
+        "{}",
+        question.prompt
+    );
+    assert!(
+        question.prompt.contains("hello-cheypi"),
+        "{}",
+        question.prompt
+    );
     assert_eq!(question.decision, None);
-    assert!(computer.commands().is_empty(), "nothing ran before the decision");
-    assert!(audit.lock().unwrap().is_empty(), "nothing audited before the decision");
+    assert!(
+        computer.commands().is_empty(),
+        "nothing ran before the decision"
+    );
+    assert!(
+        audit.lock().unwrap().is_empty(),
+        "nothing audited before the decision"
+    );
 
     // The human allows; the loop resumes.
     decisions_tx.send(Decision::AllowOnce).unwrap();

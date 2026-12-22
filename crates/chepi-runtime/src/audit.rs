@@ -70,9 +70,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use serde_json::json;
-    use strands::types::{ContentBlock, ToolUseBlock};
-    use strands::testing::MockModel;
     use strands::Agent;
+    use strands::testing::MockModel;
+    use strands::types::{ContentBlock, ToolUseBlock};
 
     use chepi_core::domain::{AuditEntry, PermissionPolicy, ToolBinding};
     use chepi_core::ids::BotId;

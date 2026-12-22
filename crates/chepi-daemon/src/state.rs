@@ -20,8 +20,7 @@ use crate::computer::{LocalComputer, NullComputer};
 use crate::hub::Hub;
 
 /// The computer a run's tools execute on, chosen per bot.
-pub type ComputerFactory =
-    Arc<dyn Fn(&Bot) -> Result<Arc<dyn Computer>, String> + Send + Sync>;
+pub type ComputerFactory = Arc<dyn Fn(&Bot) -> Result<Arc<dyn Computer>, String> + Send + Sync>;
 
 /// The outcome of `POST /api/connections/:id/test`: `ok`/`error` only —
 /// never key material, never a credential fragment.
@@ -182,13 +181,13 @@ impl DaemonStateBuilder {
         let clock = self.clock.unwrap_or_else(default_clock);
         let store = self.store;
         DaemonState {
-            models: self.models.unwrap_or_else(|| production_models(Arc::clone(&store), Arc::clone(&keys))),
-            computers: self
-                .computers
-                .unwrap_or_else(production_computers),
-            connection_test: self
-                .connection_test
-                .unwrap_or_else(|| production_connection_test(Arc::clone(&store), Arc::clone(&keys))),
+            models: self
+                .models
+                .unwrap_or_else(|| production_models(Arc::clone(&store), Arc::clone(&keys))),
+            computers: self.computers.unwrap_or_else(production_computers),
+            connection_test: self.connection_test.unwrap_or_else(|| {
+                production_connection_test(Arc::clone(&store), Arc::clone(&keys))
+            }),
             clock: Arc::clone(&clock),
             store: Arc::clone(&store),
             storage: Arc::new(crate::storage::StoreStorage::new(store, clock)),
@@ -231,19 +230,17 @@ fn production_models(store: Arc<Store>, keys: Arc<dyn KeySource>) -> ModelSeam {
 /// The production computer factory: local directory adapters for `Local`
 /// bots, clear refusals for specs without an adapter.
 pub fn production_computers() -> ComputerFactory {
-    Arc::new(|bot: &Bot| {
-        match &bot.computer {
-            Some(ComputerSpec::Local { path }) => {
-                Ok(Arc::new(LocalComputer::new(path.clone())) as Arc<dyn Computer>)
-            }
-            Some(ComputerSpec::Container { image }) => {
-                Err(format!("computer \"container:{image}\" lands in a later build step"))
-            }
-            Some(ComputerSpec::Devbox { host }) => {
-                Err(format!("computer \"devbox:{host}\" lands in a later build step"))
-            }
-            None => Ok(Arc::new(NullComputer::no_computer()) as Arc<dyn Computer>),
+    Arc::new(|bot: &Bot| match &bot.computer {
+        Some(ComputerSpec::Local { path }) => {
+            Ok(Arc::new(LocalComputer::new(path.clone())) as Arc<dyn Computer>)
         }
+        Some(ComputerSpec::Container { image }) => Err(format!(
+            "computer \"container:{image}\" lands in a later build step"
+        )),
+        Some(ComputerSpec::Devbox { host }) => Err(format!(
+            "computer \"devbox:{host}\" lands in a later build step"
+        )),
+        None => Ok(Arc::new(NullComputer::no_computer()) as Arc<dyn Computer>),
     })
 }
 
@@ -297,7 +294,10 @@ async fn ping(
     model: Option<String>,
     keys: &dyn KeySource,
 ) -> Result<(), String> {
-    if matches!(connection.kind, chepi_core::domain::ConnectionKind::Unmapped(_)) {
+    if matches!(
+        connection.kind,
+        chepi_core::domain::ConnectionKind::Unmapped(_)
+    ) {
         return Err("this provider has no adapter yet".to_string());
     }
     let brain = Brain {
@@ -336,15 +336,21 @@ impl KeySource for FallbackKeySource {
     fn get(&self, service: &str, account: &str) -> Result<String, chepi_port::keys::KeyError> {
         match self.primary.get(service, account) {
             Ok(key) => Ok(key),
-            Err(primary_error) => self.fallback.get(service, account).map_err(|fallback_error| {
-                chepi_port::keys::KeyError {
+            Err(primary_error) => self
+                .fallback
+                .get(service, account)
+                .map_err(|fallback_error| chepi_port::keys::KeyError {
                     message: format!("{primary_error}; file fallback: {fallback_error}"),
-                }
-            }),
+                }),
         }
     }
 
-    fn set(&self, service: &str, account: &str, key: &str) -> Result<(), chepi_port::keys::KeyError> {
+    fn set(
+        &self,
+        service: &str,
+        account: &str,
+        key: &str,
+    ) -> Result<(), chepi_port::keys::KeyError> {
         if self.primary.set(service, account, key).is_ok() {
             return Ok(());
         }

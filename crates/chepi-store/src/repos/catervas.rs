@@ -19,7 +19,12 @@ impl Store {
                 "INSERT INTO catervas (id, name, bot_ids, created_at)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, bot_ids = excluded.bot_ids",
-                params![caterva.id.as_str(), caterva.name, bot_ids_json, now_secs as i64],
+                params![
+                    caterva.id.as_str(),
+                    caterva.name,
+                    bot_ids_json,
+                    now_secs as i64
+                ],
             )?;
             Ok(())
         })
@@ -27,9 +32,8 @@ impl Store {
 
     pub fn get_caterva(&self, id: &CatervaId) -> Result<Option<Caterva>, StoreError> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT id, name, bot_ids FROM catervas WHERE id = ?1",
-            )?;
+            let mut stmt =
+                conn.prepare_cached("SELECT id, name, bot_ids FROM catervas WHERE id = ?1")?;
             let mut rows = stmt.query(params![id.as_str()])?;
             match rows.next()? {
                 Some(row) => Ok(Some(caterva_from_row(row)?)),
@@ -40,9 +44,8 @@ impl Store {
 
     pub fn list_catervas(&self) -> Result<Vec<Caterva>, StoreError> {
         self.with_conn(|conn| {
-            let mut stmt = conn.prepare_cached(
-                "SELECT id, name, bot_ids FROM catervas ORDER BY id",
-            )?;
+            let mut stmt =
+                conn.prepare_cached("SELECT id, name, bot_ids FROM catervas ORDER BY id")?;
             let rows = stmt.query_map([], |row| {
                 caterva_from_row(row).map_err(StoreError::into_sqlite)
             })?;

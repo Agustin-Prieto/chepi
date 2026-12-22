@@ -9,20 +9,11 @@
 #[non_exhaustive]
 pub enum RuntimeEvent {
     /// A piece of streamed assistant text (`message.delta`).
-    MessageDelta {
-        text: String,
-    },
+    MessageDelta { text: String },
     /// A tool call started (`tool.started`).
-    ToolStarted {
-        name: String,
-        id: String,
-    },
+    ToolStarted { name: String, id: String },
     /// A tool call finished (`tool.finished`).
-    ToolFinished {
-        name: String,
-        id: String,
-        ok: bool,
-    },
+    ToolFinished { name: String, id: String, ok: bool },
     /// A permission question was created; the loop is paused until the human
     /// answers (`question.created`).
     QuestionCreated {
@@ -31,9 +22,7 @@ pub enum RuntimeEvent {
         prompt: String,
     },
     /// The run finished with its final result (`work.finished`).
-    WorkFinished {
-        result: String,
-    },
+    WorkFinished { result: String },
     /// The model reported its token usage for one model call
     /// (`usage.updated`). The daemon accumulates these into the run's
     /// ledger totals (§8: tokens from the strands `Usage`).
@@ -64,7 +53,10 @@ mod tests {
     #[test]
     fn sse_kinds_align_with_design_9() {
         let cases = [
-            (RuntimeEvent::MessageDelta { text: "hi".into() }, "message.delta"),
+            (
+                RuntimeEvent::MessageDelta { text: "hi".into() },
+                "message.delta",
+            ),
             (
                 RuntimeEvent::ToolStarted {
                     name: "exec".into(),
@@ -89,7 +81,9 @@ mod tests {
                 "question.created",
             ),
             (
-                RuntimeEvent::WorkFinished { result: "done".into() },
+                RuntimeEvent::WorkFinished {
+                    result: "done".into(),
+                },
                 "work.finished",
             ),
             (

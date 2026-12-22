@@ -122,9 +122,9 @@ impl InterventionHandler for PermissionGate {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use strands::types::ContentBlock;
     use strands::Agent;
     use strands::testing::{MockModel, MockTurn};
+    use strands::types::ContentBlock;
 
     use chepi_core::domain::{PermissionPolicy, ToolBinding};
     use chepi_core::ids::{BotId, WorkId};
@@ -195,9 +195,9 @@ mod tests {
         let agent = Agent::builder()
             .model(model)
             .printer(false)
-            .tools(vec![strands::ToolSource::from(Arc::new(
-                crate::tools::ComputerTools::new(computer.clone()),
-            ).exec_tool())])
+            .tools(vec![strands::ToolSource::from(
+                Arc::new(crate::tools::ComputerTools::new(computer.clone())).exec_tool(),
+            )])
             .intervention(gate)
             .build()
             .unwrap();
@@ -211,7 +211,10 @@ mod tests {
 
     #[tokio::test]
     async fn auto_runs_without_a_question() {
-        let mut gated = gated_agent(PermissionPolicy::Auto, MockModel::from_turns([exec_turn("t-1"), MockTurn::text("done")]));
+        let mut gated = gated_agent(
+            PermissionPolicy::Auto,
+            MockModel::from_turns([exec_turn("t-1"), MockTurn::text("done")]),
+        );
         let result = gated.agent.invoke("run it").await.unwrap();
         assert_eq!(result.to_string(), "done");
         assert!(gated.questions.lock().unwrap().is_empty());
@@ -220,20 +223,29 @@ mod tests {
 
     #[tokio::test]
     async fn ask_enqueues_a_question_and_suspends_until_the_decision() {
-        let mut gated = gated_agent(PermissionPolicy::Ask, MockModel::from_turns([exec_turn("t-1"), MockTurn::text("done")]));
-        let task = tokio::spawn(async move {
-            gated.agent.invoke("run it").await.unwrap().to_string()
-        });
+        let mut gated = gated_agent(
+            PermissionPolicy::Ask,
+            MockModel::from_turns([exec_turn("t-1"), MockTurn::text("done")]),
+        );
+        let task =
+            tokio::spawn(async move { gated.agent.invoke("run it").await.unwrap().to_string() });
         // The loop is suspended on the question now.
         wait_until(|| !gated.questions.lock().unwrap().is_empty()).await;
         let question = gated.questions.lock().unwrap()[0].clone();
         assert_eq!(question.tool, "exec");
         assert_eq!(question.bot, BotId::new("b1"));
         assert_eq!(question.work, Some(WorkId::new("w1")));
-        assert!(question.prompt.contains("Approve \"exec\""), "{}", question.prompt);
+        assert!(
+            question.prompt.contains("Approve \"exec\""),
+            "{}",
+            question.prompt
+        );
         assert!(question.prompt.contains("echo"), "{}", question.prompt);
         assert_eq!(question.decision, None);
-        assert!(gated.computer.commands().is_empty(), "no execution before the decision");
+        assert!(
+            gated.computer.commands().is_empty(),
+            "no execution before the decision"
+        );
         gated.decisions_tx.send(Decision::AllowOnce).unwrap();
         assert_eq!(task.await.unwrap(), "done");
         assert_eq!(gated.computer.commands().len(), 1);
@@ -246,7 +258,12 @@ mod tests {
             MockModel::from_turns([exec_turn("t-1"), exec_turn("t-2"), MockTurn::text("done")]),
         );
         let task = tokio::spawn(async move {
-            gated.agent.invoke("run it twice").await.unwrap().to_string()
+            gated
+                .agent
+                .invoke("run it twice")
+                .await
+                .unwrap()
+                .to_string()
         });
         for expected in 0..2 {
             // Wait for the (expected+1)th question, then answer it.
@@ -261,15 +278,20 @@ mod tests {
 
     #[tokio::test]
     async fn deny_blocks_with_a_reason_the_model_sees() {
-        let model = MockModel::from_turns([exec_turn("t-1"), MockTurn::text("understood, not running it")]);
+        let model = MockModel::from_turns([
+            exec_turn("t-1"),
+            MockTurn::text("understood, not running it"),
+        ]);
         let mut gated = gated_agent(PermissionPolicy::Ask, model.clone());
-        let task = tokio::spawn(async move {
-            gated.agent.invoke("run it").await.unwrap().to_string()
-        });
+        let task =
+            tokio::spawn(async move { gated.agent.invoke("run it").await.unwrap().to_string() });
         wait_until(|| !gated.questions.lock().unwrap().is_empty()).await;
         gated.decisions_tx.send(Decision::Deny).unwrap();
         assert_eq!(task.await.unwrap(), "understood, not running it");
-        assert!(gated.computer.commands().is_empty(), "a denied call never executes");
+        assert!(
+            gated.computer.commands().is_empty(),
+            "a denied call never executes"
+        );
 
         // The model saw the denial: its second call carries the tool result.
         let request = &model.requests()[1];
@@ -283,18 +305,20 @@ mod tests {
         });
         let text = text.unwrap();
         assert!(text.contains("DENIED"), "tool result: {text}");
-        assert!(text.contains("the human rejected the request"), "tool result: {text}");
+        assert!(
+            text.contains("the human rejected the request"),
+            "tool result: {text}"
+        );
     }
 
     #[tokio::test]
     async fn deny_policy_blocks_unconditionally() {
         let model = MockModel::from_turns([exec_turn("t-1"), MockTurn::text("understood")]);
         let mut gated = gated_agent(PermissionPolicy::Deny, model.clone());
-        let result = tokio::spawn(async move {
-            gated.agent.invoke("run it").await.unwrap().to_string()
-        })
-        .await
-        .unwrap();
+        let result =
+            tokio::spawn(async move { gated.agent.invoke("run it").await.unwrap().to_string() })
+                .await
+                .unwrap();
         assert_eq!(result, "understood");
         let request = &model.requests()[1];
         let last = request.messages.last().unwrap();
@@ -306,7 +330,10 @@ mod tests {
             _ => None,
         });
         let text = text.unwrap();
-        assert!(text.contains("denied by this bot's permission policy"), "{text}");
+        assert!(
+            text.contains("denied by this bot's permission policy"),
+            "{text}"
+        );
     }
 
     #[tokio::test]

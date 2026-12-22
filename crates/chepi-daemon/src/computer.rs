@@ -23,7 +23,10 @@ impl LocalComputer {
     fn resolve(&self, path: &str) -> Result<PathBuf, ComputerError> {
         if Path::new(path).is_absolute() {
             return Err(ComputerError {
-                message: format!("computer paths are relative to {}: {path}", self.root.display()),
+                message: format!(
+                    "computer paths are relative to {}: {path}",
+                    self.root.display()
+                ),
             });
         }
         // Validate the RELATIVE input: every component must be Normal —
@@ -36,7 +39,9 @@ impl LocalComputer {
                 Component::Normal(_) => {}
                 other => {
                     return Err(ComputerError {
-                        message: format!("invalid computer path component in \"{path}\": {other:?}"),
+                        message: format!(
+                            "invalid computer path component in \"{path}\": {other:?}"
+                        ),
                     });
                 }
             }
@@ -47,9 +52,9 @@ impl LocalComputer {
 
 impl Computer for LocalComputer {
     fn exec(&self, command: &[String]) -> Result<ExecOutcome, ComputerError> {
-        let (program, args) = command
-            .split_first()
-            .ok_or_else(|| ComputerError { message: "empty command".to_string() })?;
+        let (program, args) = command.split_first().ok_or_else(|| ComputerError {
+            message: "empty command".to_string(),
+        })?;
         let output = Command::new(program)
             .args(args)
             .current_dir(&self.root)
@@ -95,10 +100,8 @@ mod tests {
     /// end of the test.
     fn temp_root() -> PathBuf {
         let n = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!(
-            "chepi-local-computer-{}-{n}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("chepi-local-computer-{}-{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -163,14 +166,20 @@ impl NullComputer {
 
 impl Computer for NullComputer {
     fn exec(&self, _command: &[String]) -> Result<ExecOutcome, ComputerError> {
-        Err(ComputerError { message: self.reason.clone() })
+        Err(ComputerError {
+            message: self.reason.clone(),
+        })
     }
 
     fn read_file(&self, _path: &str) -> Result<String, ComputerError> {
-        Err(ComputerError { message: self.reason.clone() })
+        Err(ComputerError {
+            message: self.reason.clone(),
+        })
     }
 
     fn write_file(&self, _path: &str, _contents: &str) -> Result<(), ComputerError> {
-        Err(ComputerError { message: self.reason.clone() })
+        Err(ComputerError {
+            message: self.reason.clone(),
+        })
     }
 }

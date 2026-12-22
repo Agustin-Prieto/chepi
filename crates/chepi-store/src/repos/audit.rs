@@ -79,7 +79,11 @@ fn audit_from_row(row: &rusqlite::Row<'_>) -> Result<AuditRecord, StoreError> {
     let outcome = match outcome.as_str() {
         "ok" => AuditOutcome::Ok,
         "error" => AuditOutcome::Error,
-        other => return Err(StoreError::new(format!("unknown audit outcome \"{other}\""))),
+        other => {
+            return Err(StoreError::new(format!(
+                "unknown audit outcome \"{other}\""
+            )));
+        }
     };
     Ok(AuditRecord {
         id: Some(row.get(0)?),

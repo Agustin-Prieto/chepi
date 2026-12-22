@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use chepi_core::domain::{
     Bot, Brain, BrainParams, ConnectionKind, ProviderConnection, RuntimeKind, Work, WorkStatus,
@@ -17,7 +17,7 @@ use chepi_core::ids::{BotId, ConnectionId, WorkId};
 use chepi_port::computer::Computer;
 use chepi_port::events::RuntimeEvent;
 use chepi_port::fakes::{FakeComputer, FakeKeySource};
-use chepi_provider::provider::{key_services, OPENROUTER_BASE_URL, ProviderModels};
+use chepi_provider::provider::{OPENROUTER_BASE_URL, ProviderModels, key_services};
 use chepi_runtime::{RuntimeDeps, StrandsRuntime};
 
 const KEY: &str = "sk-or-integration-test";
@@ -37,7 +37,8 @@ fn brain() -> Brain {
 /// OpenAI Chat Completions schema carries for this brain.
 fn fixture() -> Value {
     let text = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chat_completions_request.json"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/chat_completions_request.json"),
     )
     .unwrap();
     serde_json::from_str(&text).unwrap()
@@ -55,7 +56,10 @@ struct Recorded {
 /// and records the request it received.
 fn start_responder(chunks: Vec<Value>) -> (String, Arc<Mutex<Option<Recorded>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base_url = format!("http://127.0.0.1:{}/v1", listener.local_addr().unwrap().port());
+    let base_url = format!(
+        "http://127.0.0.1:{}/v1",
+        listener.local_addr().unwrap().port()
+    );
     let recorded = Arc::new(Mutex::new(None));
     let recorder = Arc::clone(&recorded);
     std::thread::spawn(move || {
@@ -68,8 +72,9 @@ fn start_responder(chunks: Vec<Value>) -> (String, Arc<Mutex<Option<Recorded>>>)
         };
         *recorder.lock().unwrap_or_else(PoisonError::into_inner) = Some(recorded);
 
-        let mut response =
-            String::from("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+        let mut response = String::from(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        );
         for chunk in chunks {
             response.push_str(&format!("data: {chunk}\n\n"));
         }
@@ -130,7 +135,8 @@ fn header(head: &str, name: &str) -> Option<String> {
     head.lines()
         .filter_map(|line| {
             let lower = line.to_ascii_lowercase();
-            lower.starts_with(&prefix)
+            lower
+                .starts_with(&prefix)
                 .then(|| line[prefix.len()..].trim().to_string())
         })
         .next()
@@ -170,7 +176,9 @@ fn runtime(base_url: String) -> (StrandsRuntime, Work, Arc<Mutex<Vec<RuntimeEven
         seam,
     );
     deps.events = Arc::new(move |event| {
-        sink.lock().unwrap_or_else(PoisonError::into_inner).push(event);
+        sink.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event);
     });
 
     let work = Work {
@@ -202,7 +210,10 @@ async fn the_full_path_streams_real_deltas_into_chepi_events() {
 
     // S5: the streamed deltas are chepi events, in order, with the final
     // result (the agent may interleave lifecycle records we do not map).
-    let events = events.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let events = events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
     let deltas: Vec<String> = events
         .iter()
         .filter_map(|event| match event {
@@ -246,10 +257,14 @@ async fn the_request_matches_the_recorded_fixture() {
     let fixture = fixture();
     let fields = fixture.as_object().unwrap();
     for (field, expected) in fields {
-        let actual = recorded.body.get(field).unwrap_or_else(|| {
-            panic!("request body is missing the recorded field {field:?}")
-        });
-        assert_eq!(actual, expected, "field {field:?} diverged from the fixture");
+        let actual = recorded
+            .body
+            .get(field)
+            .unwrap_or_else(|| panic!("request body is missing the recorded field {field:?}"));
+        assert_eq!(
+            actual, expected,
+            "field {field:?} diverged from the fixture"
+        );
     }
 }
 

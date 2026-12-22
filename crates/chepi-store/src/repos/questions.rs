@@ -114,9 +114,7 @@ fn decision_str(decision: Decision) -> &'static str {
     }
 }
 
-fn question_from_row(
-    row: &rusqlite::Row<'_>,
-) -> Result<QuestionRecord, StoreError> {
+fn question_from_row(row: &rusqlite::Row<'_>) -> Result<QuestionRecord, StoreError> {
     let decision: Option<String> = row.get(6)?;
     let decision = match decision.as_deref() {
         None => None,

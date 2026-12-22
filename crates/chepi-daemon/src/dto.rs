@@ -15,7 +15,12 @@ pub fn iso_utc(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let (y, m, d) = civil_from_days(days);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, (rem % 3600) / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
 }
 
 /// Howard Hinnant's `civil_from_days`: days since 1970-01-01 → date.
@@ -90,7 +95,9 @@ pub fn bot_json(bot: &Bot, caterva_id: &str, status: BotStatus) -> Value {
         Some(chepi_core::domain::ComputerSpec::Local { path }) => {
             (json!("local"), json!(path.display().to_string()))
         }
-        Some(chepi_core::domain::ComputerSpec::Container { .. }) => (json!("container"), Value::Null),
+        Some(chepi_core::domain::ComputerSpec::Container { .. }) => {
+            (json!("container"), Value::Null)
+        }
         Some(chepi_core::domain::ComputerSpec::Devbox { .. }) => (json!("devbox"), Value::Null),
         None => (Value::Null, Value::Null),
     };
@@ -118,7 +125,8 @@ pub fn caterva_membership(catervas: &[Caterva]) -> HashMap<BotId, String> {
     let mut map = HashMap::new();
     for caterva in catervas {
         for bot in &caterva.bot_ids {
-            map.entry(bot.clone()).or_insert_with(|| caterva.id.as_str().to_string());
+            map.entry(bot.clone())
+                .or_insert_with(|| caterva.id.as_str().to_string());
         }
     }
     map
@@ -194,7 +202,10 @@ pub fn usage_today_json(
                 slot.0.cost_micros += entry.cost_micros;
             }
             for (bot, count) in run_counts {
-                buckets.entry(bot.as_str().to_string()).or_insert_with(|| (Usage::default(), 0)).1 += count;
+                buckets
+                    .entry(bot.as_str().to_string())
+                    .or_insert_with(|| (Usage::default(), 0))
+                    .1 += count;
             }
             let mut per_bot_value = serde_json::Map::new();
             for (bot, (usage, runs)) in buckets {

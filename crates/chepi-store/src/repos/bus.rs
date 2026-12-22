@@ -122,7 +122,8 @@ impl Store {
     pub fn list_bus_messages(&self, thread: Option<&str>) -> Result<Vec<BusEntry>, StoreError> {
         self.with_conn(|conn| {
             let mut sql = "SELECT id, from_bot, to_bot, text, thread, depth, at
-                     FROM bus_messages".to_string();
+                     FROM bus_messages"
+                .to_string();
             let mut filter: Vec<rusqlite::types::Value> = Vec::new();
             if let Some(thread) = thread {
                 sql.push_str(" WHERE thread = ?");
