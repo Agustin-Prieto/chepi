@@ -18,6 +18,10 @@ export class ApiError extends Error {
 	}
 }
 
+/// Requests are bounded: a hung backend surfaces as an error instead of
+/// an eternal pending promise.
+const REQUEST_TIMEOUT_MS = 15_000;
+
 async function request<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
 	const method = init?.method ?? 'GET';
 	const res = await fetch(path, {
@@ -26,13 +30,27 @@ async function request<T>(path: string, init?: { method?: string; body?: unknown
 			...auth.headers(),
 			...(init?.body !== undefined ? { 'content-type': 'application/json' } : {})
 		},
-		body: init?.body !== undefined ? JSON.stringify(init.body) : undefined
+		body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+		signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
 	});
 	if (res.status === 401) {
 		auth.fireUnauthorized();
 		throw new ApiError(401, 'unauthorized');
 	}
-	if (!res.ok) throw new ApiError(res.status, `${method} ${path} → ${res.status}`);
+	if (!res.ok) {
+		// The server's own error body ({"error": …}) is the message when it
+		// sends one; the status line is the fallback.
+		let message = `${method} ${path} → ${res.status}`;
+		try {
+			const body = (await res.json()) as { error?: string };
+			if (body && typeof body.error === 'string' && body.error.length > 0) {
+				message = body.error;
+			}
+		} catch {
+			// No (or non-JSON) body: keep the status line.
+		}
+		throw new ApiError(res.status, message);
+	}
 	if (res.status === 204) return undefined as T;
 	return (await res.json()) as T;
 }

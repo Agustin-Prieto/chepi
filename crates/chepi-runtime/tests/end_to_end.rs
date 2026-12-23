@@ -19,6 +19,7 @@ use chepi_core::ids::{BotId, WorkId};
 use chepi_port::computer::ExecOutcome;
 use chepi_port::events::RuntimeEvent;
 use chepi_port::fakes::FakeComputer;
+use chepi_test_support::wait_until;
 
 use chepi_runtime::{RuntimeDeps, StrandsRuntime};
 
@@ -64,18 +65,6 @@ fn work() -> Work {
         bot: BotId::new("b1"),
         status: WorkStatus::Running,
     }
-}
-
-/// Waits until `predicate` holds, or fails after a bounded number of polls:
-/// a loop that never suspends must fail the test, not hang it.
-async fn wait_until(predicate: impl Fn() -> bool) {
-    for _ in 0..2000 {
-        if predicate() {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-    }
-    panic!("the awaited condition never held");
 }
 
 #[tokio::test]

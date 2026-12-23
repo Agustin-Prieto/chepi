@@ -1,0 +1,10 @@
+[package]
+name = "chepi-test-support"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Shared test helpers (scratch dirs, poll-until) for the chepi workspace"
+
+[dependencies]
+tokio.workspace = true

@@ -56,8 +56,11 @@ export function connectSSE(url: string, onEvent: (ev: SSEEvent) => void, onStatu
 				});
 				if (res.status === 401) {
 					auth.fireUnauthorized();
-					// Wait for the token prompt; keep the loop alive but slow.
+					// Wait for the token prompt; keep the loop alive but
+					// back off like any other reconnect (no fixed 1 s
+					// loop hammering while unauthenticated).
 					await sleep(delay);
+					delay = Math.min(delay * 2, 15_000);
 					continue;
 				}
 				if (!res.ok || !res.body) throw new Error(`SSE ${res.status}`);
@@ -70,7 +73,10 @@ export function connectSSE(url: string, onEvent: (ev: SSEEvent) => void, onStatu
 				for (;;) {
 					const { done, value } = await reader.read();
 					if (done) break;
-					buffer += decoder.decode(value, { stream: true });
+					// CRLF-tolerant: frames may be separated by \r\n\r\n
+					// (e.g. proxies rewriting line endings); normalize so
+					// the \n\n split never misses them.
+					buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
 					let sep = buffer.indexOf('\n\n');
 					while (sep !== -1) {
 						const ev = parseBlock(buffer.slice(0, sep));

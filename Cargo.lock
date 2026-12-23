@@ -540,6 +540,7 @@ dependencies = [
  "chepi-provider",
  "chepi-runtime",
  "chepi-store",
+ "chepi-test-support",
  "futures",
  "serde_json",
  "strands",
@@ -586,6 +587,7 @@ dependencies = [
  "chepi-core",
  "chepi-port",
  "chepi-store",
+ "chepi-test-support",
  "futures",
  "serde_json",
  "strands",
@@ -597,8 +599,16 @@ name = "chepi-store"
 version = "0.1.0"
 dependencies = [
  "chepi-core",
+ "chepi-test-support",
  "rusqlite",
  "serde_json",
+]
+
+[[package]]
+name = "chepi-test-support"
+version = "0.1.0"
+dependencies = [
+ "tokio",
 ]
 
 [[package]]

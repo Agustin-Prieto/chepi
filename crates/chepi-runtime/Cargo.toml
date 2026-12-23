@@ -14,3 +14,6 @@ futures.workspace = true
 serde_json.workspace = true
 strands.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+chepi-test-support = { path = "../chepi-test-support" }

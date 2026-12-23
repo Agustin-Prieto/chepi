@@ -10,6 +10,7 @@ members = [
     "crates/chepi-store",
     "crates/chepi-ingress",
     "crates/chepi-daemon",
+    "crates/chepi-test-support",
 ]
 
 [workspace.package]

@@ -20,30 +20,8 @@ use chepi_store::repos::{
     QuestionRecord, RunRecord, StartWorkError, UsageEntry, WorkRecord,
 };
 use chepi_store::{Store, StoreConfig};
+use chepi_test_support::Scratch;
 use serde_json::json;
-
-/// A fresh scratch directory under the system temp dir; the test removes it
-/// on teardown.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|since| since.subsec_nanos())
-            .unwrap_or(0);
-        let dir =
-            std::env::temp_dir().join(format!("chepi-store-test-{unique}-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Opens a store whose database and state dir live in the scratch dir.
 fn open(scratch: &Scratch) -> Store {

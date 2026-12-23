@@ -22,5 +22,6 @@ chepi-provider = { path = "../chepi-provider" }
 chepi-store = { path = "../chepi-store" }
 
 [dev-dependencies]
+chepi-test-support = { path = "../chepi-test-support" }
 strands.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
