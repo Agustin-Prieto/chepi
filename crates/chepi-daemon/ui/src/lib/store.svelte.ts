@@ -613,7 +613,16 @@ class AppStore {
 				this.needsToken = true;
 				return;
 			}
-			this.lastError = err instanceof Error ? err.message : String(err);
+			const message = err instanceof Error ? err.message : String(err);
+			this.lastError = message;
+			// The failure is visible in the chat itself (S4): a failed send
+			// never looks delivered.
+			this.#push(bot.id, {
+				key: nextKey('err'),
+				kind: 'error',
+				id: nextKey('error'),
+				text: message
+			});
 		} finally {
 			this.sending = false;
 		}

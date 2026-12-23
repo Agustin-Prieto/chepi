@@ -185,6 +185,7 @@ export type Entry =
 	| { key: string; kind: 'message'; id: string; role: 'user' | 'assistant'; content: string; at?: string; streaming?: boolean }
 	| { key: string; kind: 'tool'; id: string; name: string; arg?: string; status: ToolStatus; result?: string; ms?: number }
 	| { key: string; kind: 'question'; id: string; question: Question; /** true right after an "always" answer, while the trust note shows */ trusted?: boolean }
-	| { key: string; kind: 'work'; id: string; work: WorkResult };
+	| { key: string; kind: 'work'; id: string; work: WorkResult }
+	| { key: string; kind: 'error'; id: string; text: string };
 
 export type SSEEvent = { type: string } & Record<string, unknown>;

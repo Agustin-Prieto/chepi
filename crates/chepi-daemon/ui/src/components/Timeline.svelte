@@ -71,6 +71,8 @@
 				<ToolCard entry={entry} />
 			{:else if entry.kind === 'question'}
 				<QuestionCard question={entry.question} botName={bot.name} trusted={entry.trusted} />
+			{:else if entry.kind === 'error'}
+				<div class="error-entry" role="alert">{entry.text}</div>
 			{:else}
 				<WorkCard work={entry.work} />
 			{/if}
