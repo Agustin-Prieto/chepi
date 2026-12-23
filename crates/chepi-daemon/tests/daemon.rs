@@ -4,8 +4,7 @@
 //! temp state dir. No network, no real LLM. Requests go through axum's
 //! `oneshot`; the SSE stream is read from the wire on `/api/events`.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -36,26 +35,9 @@ use chepi_store::{Store, StoreConfig};
 
 const TOKEN: &str = "test-token";
 
-/// A temp state dir under the system temp dir, removed on teardown.
-struct Scratch(PathBuf);
-
-static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
-
-impl Scratch {
-    fn new() -> Self {
-        let n = SCRATCH_SEQ.fetch_add(1, Ordering::SeqCst);
-        let dir =
-            std::env::temp_dir().join(format!("chepi-daemon-test-{}-{n}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+/// A temp state dir under the system temp dir, removed on teardown (the
+/// shared crate's helper).
+use chepi_test_support::{Scratch, wait_until};
 
 type TestComputer = Arc<FakeComputer>;
 type TestedConnections = Arc<std::sync::Mutex<Vec<String>>>;
@@ -1320,18 +1302,6 @@ async fn the_startup_sweep_fails_works_left_running_by_a_previous_daemon() {
 }
 
 // ── Scheduler + routines (step 5, S1–S4) ───────────────────
-
-/// Polls until `condition` holds or a deadline passes; the spawned run
-/// tasks only make progress while the test task awaits.
-async fn wait_until(condition: impl Fn() -> bool) {
-    for _ in 0..5000 {
-        if condition() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    panic!("condition never became true");
-}
 
 async fn create_routine(
     h: &Harness,
