@@ -21,10 +21,10 @@
 
 use std::sync::Arc;
 
-use chepi_core::guards::{self, BusDenial, BusMeasurements, Limits};
+use chepi_core::guards::BusDenial;
 use chepi_core::ids::BotId;
 use chepi_runtime::{BusAck, BusRequest};
-use chepi_store::repos::BusEntry;
+use chepi_store::repos::{BusDeliveryError, BusEntry, MessageOrigin, MessageRecord, MessageRole};
 
 use crate::chat::{self, RunOrigin};
 use crate::state::DaemonState;
@@ -58,18 +58,6 @@ pub fn deliver(
             "bot \"{target_id}\" is not a peer of \"{sender}\": no shared caterva"
         ));
     }
-    // One running work per bot (the chat guard, §5): a busy target is
-    // refused before anything is recorded.
-    if state
-        .store
-        .running_works()
-        .map_err(|error| format!("could not read the running works: {error}"))?
-        .iter()
-        .any(|work| work.bot == target_id)
-    {
-        return Err(format!("bot \"{target_id}\" already has a work running"));
-    }
-
     // The thread this message continues: the sender's bus thread when the
     // run itself was triggered by a bus message, else a fresh thread. The
     // depth is the depth the new message would have (§5): the triggering
@@ -79,42 +67,54 @@ pub fn deliver(
         _ => (state.next_bus_thread_id(), 1),
     };
 
-    // The four guards (S4), measured at the daemon's clock.
-    let measure = |error| format!("could not measure the bus guards: {error}");
-    let measurements = BusMeasurements {
-        chain_depth: depth,
-        thread_turns: state.store.bus_thread_turns(&thread).map_err(measure)?,
-        pair_messages: state
-            .store
-            .bus_pair_messages(sender, &target_id, now)
-            .map_err(measure)?,
-        bot_hour_messages: state
-            .store
-            .bus_bot_hour_messages(sender, now)
-            .map_err(measure)?,
+    // One transaction (package 3 S4): the busy check, the guard
+    // measurements, the bus row and the target's work start commit
+    // together — either the bus row AND the target work land, or
+    // neither. This also closes the check-then-act window where a second
+    // message slipped in between the busy check and the work insert.
+    let work = chepi_core::domain::Work {
+        id: state.next_work_id(),
+        bot: target_id.clone(),
+        status: chepi_core::domain::WorkStatus::Running,
     };
-    if let guards::BusVerdict::Deny(denial) = guards::check(&measurements, &Limits::default()) {
-        return Err(denial_message(&denial));
-    }
-
+    let entry = BusEntry {
+        from_bot: sender.clone(),
+        to_bot: target_id.clone(),
+        text: request.text.clone(),
+        thread: thread.clone(),
+        depth,
+        at_secs: now,
+    };
+    let message = MessageRecord {
+        id: None,
+        bot: target_id.clone(),
+        chat: None,
+        origin: MessageOrigin::Work,
+        work: Some(work.id.clone()),
+        role: MessageRole::User,
+        text: request.text.clone(),
+        usage: chepi_core::domain::Usage::default(),
+        at_secs: now,
+    };
     state
         .store
-        .insert_bus_message(&BusEntry {
-            from_bot: sender.clone(),
-            to_bot: target_id.clone(),
-            text: request.text.clone(),
-            thread: thread.clone(),
-            depth,
-            at_secs: now,
-        })
-        .map_err(|error| format!("could not record the bus message: {error}"))?;
+        .deliver_bus_message(&work, &entry, &message, sender, &target_id, now)
+        .map_err(|error: BusDeliveryError| match error {
+            BusDeliveryError::Busy => {
+                format!("bot \"{target_id}\" already has a work running")
+            }
+            BusDeliveryError::Guard(denial) => denial_message(&denial),
+            BusDeliveryError::Store(error) => {
+                format!("could not record the bus message: {error}")
+            }
+        })?;
 
-    // The target's Work (S2), detached: `start_work_run` spawns the run
-    // task and returns once the work is started.
-    chat::start_work_run(
+    // The target's Work, detached: the run task is spawned after the
+    // transaction committed.
+    chat::start_work_run_detached(
         state,
         target,
-        request.text,
+        work,
         RunOrigin::Bot {
             from: sender.clone(),
             thread: thread.clone(),

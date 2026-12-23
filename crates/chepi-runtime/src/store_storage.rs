@@ -6,7 +6,11 @@ use std::sync::Arc;
 
 use strands::storage::Storage;
 
-use chepi_runtime::Clock;
+/// The strands `Storage` trait object the daemon stores (package 3 S6):
+/// the daemon names the seam, strands stays inside the runtime crate.
+pub type SessionStorage = Arc<dyn Storage>;
+
+use crate::Clock;
 use chepi_store::Store;
 
 /// A `Storage` over the store: keys are opaque strings, values raw bytes.

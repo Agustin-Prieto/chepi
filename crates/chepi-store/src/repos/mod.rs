@@ -19,9 +19,9 @@ pub mod usage;
 pub mod works;
 
 pub use audit::AuditRecord;
-pub use bus::BusEntry;
+pub use bus::{BusDeliveryError, BusEntry};
 pub use messages::{MessageOrigin, MessageRecord, MessageRole};
 pub use questions::QuestionRecord;
 pub use runs::{RunListing, RunRecord};
 pub use usage::UsageEntry;
-pub use works::WorkRecord;
+pub use works::{StartWorkError, WorkRecord};

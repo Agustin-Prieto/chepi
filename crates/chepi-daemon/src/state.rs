@@ -7,11 +7,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chepi_core::domain::{Bot, Brain, ComputerSpec, Decision, ProviderConnection};
+use chepi_core::domain::{Bot, ComputerSpec, Decision};
 use chepi_core::ids::{ConnectionId, WorkId};
 use chepi_port::computer::Computer;
 use chepi_port::keys::{FileKeySource, KeySource, KeyringKeySource};
-use chepi_provider::provider::{ProviderModels, build_model};
 use chepi_runtime::{Clock, ModelSeam};
 use chepi_store::Store;
 use tokio::sync::mpsc::UnboundedSender;
@@ -51,7 +50,7 @@ pub struct DaemonState {
     pub store: Arc<Store>,
     /// The session snapshots' backend (v1.5 §6): a strands `Storage` over
     /// the store, so conversations survive restarts.
-    pub storage: Arc<dyn strands::storage::Storage>,
+    pub storage: chepi_runtime::store_storage::SessionStorage,
     pub token: String,
     pub hub: Hub,
     /// Where provider credentials come from (design §8).
@@ -63,7 +62,7 @@ pub struct DaemonState {
     /// The connection tester behind `POST /api/connections/:id/test`.
     pub connection_test: ConnectionTest,
     /// Open questions → the channel that resumes their loop.
-    pub decisions: std::sync::Mutex<HashMap<String, PendingDecision>>,
+    pub decisions: std::sync::Mutex<HashMap<chepi_core::ids::QuestionId, PendingDecision>>,
     /// The clock (the core has none; tests pin it).
     pub clock: Clock,
     works_started: AtomicU64,
@@ -106,7 +105,7 @@ impl DaemonState {
             KeyringKeySource::new(),
             FileKeySource::new(store.config().state_dir.join("keys")),
         ));
-        let models = production_models(Arc::clone(&store), Arc::clone(&keys));
+        let models = chepi_provider::provider::store_seam(&store, Arc::clone(&keys));
         let tester = production_connection_test(Arc::clone(&store), Arc::clone(&keys));
         Self::builder(store, token)
             .keys(keys)
@@ -183,14 +182,16 @@ impl DaemonStateBuilder {
         DaemonState {
             models: self
                 .models
-                .unwrap_or_else(|| production_models(Arc::clone(&store), Arc::clone(&keys))),
+                .unwrap_or_else(|| chepi_provider::provider::store_seam(&store, Arc::clone(&keys))),
             computers: self.computers.unwrap_or_else(production_computers),
             connection_test: self.connection_test.unwrap_or_else(|| {
                 production_connection_test(Arc::clone(&store), Arc::clone(&keys))
             }),
             clock: Arc::clone(&clock),
             store: Arc::clone(&store),
-            storage: Arc::new(crate::storage::StoreStorage::new(store, clock)),
+            storage: Arc::new(chepi_runtime::store_storage::StoreStorage::new(
+                store, clock,
+            )),
             token: self.token,
             hub: Hub::new(),
             keys,
@@ -209,21 +210,6 @@ fn default_clock() -> Clock {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|since| since.as_secs())
             .unwrap_or(0)
-    })
-}
-
-/// The model seam over the store's connections: resolved at call time, so
-/// connections created through the API are immediately usable.
-fn production_models(store: Arc<Store>, keys: Arc<dyn KeySource>) -> ModelSeam {
-    Arc::new(move |bot: &Bot| {
-        let connections = store
-            .list_connections()
-            .map_err(|error| strands::Error::other(error.to_string()))?;
-        let mut providers = ProviderModels::new(Arc::clone(&keys));
-        for connection in connections {
-            providers = providers.with_connection(connection);
-        }
-        providers.seam()(bot)
     })
 }
 
@@ -246,7 +232,8 @@ pub fn production_computers() -> ComputerFactory {
 
 /// The production tester: build the model from the stored connection and
 /// the key source (validating the mapping and that the credential is
-/// reachable), then send a one-token request through a bare strands agent.
+/// reachable), then send a one-token request through the provider crate's
+/// ping (package 3 S6: the daemon never builds a strands Agent itself).
 /// Any failure — missing key, unmapped provider, network error — lands in
 /// `error`, never key material.
 fn production_connection_test(store: Arc<Store>, keys: Arc<dyn KeySource>) -> ConnectionTest {
@@ -273,7 +260,7 @@ fn production_connection_test(store: Arc<Store>, keys: Arc<dyn KeySource>) -> Co
                 }
             };
             let provider = crate::dto::provider_name(&connection.kind);
-            match ping(&connection, model, keys.as_ref()).await {
+            match chepi_provider::provider::ping(&connection, model, keys.as_ref()).await {
                 Ok(()) => ConnectionTestOutcome {
                     ok: true,
                     provider: Some(provider),
@@ -287,36 +274,6 @@ fn production_connection_test(store: Arc<Store>, keys: Arc<dyn KeySource>) -> Co
             }
         })
     })
-}
-
-async fn ping(
-    connection: &ProviderConnection,
-    model: Option<String>,
-    keys: &dyn KeySource,
-) -> Result<(), String> {
-    if matches!(
-        connection.kind,
-        chepi_core::domain::ConnectionKind::Unmapped(_)
-    ) {
-        return Err("this provider has no adapter yet".to_string());
-    }
-    let brain = Brain {
-        connection: connection.id.clone(),
-        model: model.unwrap_or_else(|| "default".to_string()),
-        params: Default::default(),
-    };
-    let model = build_model(connection, &brain, keys).map_err(|error| error.to_string())?;
-    let mut agent = strands::Agent::builder()
-        .model(model)
-        .printer(false)
-        .build()
-        .map_err(|error| error.to_string())?;
-    agent
-        .invoke("Reply with exactly: ok")
-        .await
-        .map_err(|error| error.to_string())?;
-    agent.shutdown().await.map_err(|error| error.to_string())?;
-    Ok(())
 }
 
 /// The OS keychain first; on any failure the 0600 file store under the

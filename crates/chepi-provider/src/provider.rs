@@ -132,6 +132,59 @@ impl ProviderModels {
     }
 }
 
+/// Sends a one-token request through a bare agent over the connection's
+/// model: the connection test used by the daemon (the daemon never
+/// touches strands itself; package 3 S6).
+pub async fn ping(
+    connection: &ProviderConnection,
+    model: Option<String>,
+    keys: &dyn chepi_port::keys::KeySource,
+) -> Result<(), String> {
+    if matches!(
+        connection.kind,
+        chepi_core::domain::ConnectionKind::Unmapped(_)
+    ) {
+        return Err("this provider has no adapter yet".to_string());
+    }
+    let brain = chepi_core::domain::Brain {
+        connection: connection.id.clone(),
+        model: model.unwrap_or_else(|| "default".to_string()),
+        params: Default::default(),
+    };
+    let model = build_model(connection, &brain, keys).map_err(|error| error.to_string())?;
+    let mut agent = strands::Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()
+        .map_err(|error| error.to_string())?;
+    agent
+        .invoke("Reply with exactly: ok")
+        .await
+        .map_err(|error| error.to_string())?;
+    agent.shutdown().await.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// The daemon's model seam over ALL of the store's connections (package
+/// 3 S6): resolved at call time, so connections created through the API
+/// are immediately usable. The daemon never touches strands itself.
+pub fn store_seam(
+    store: &Arc<chepi_store::Store>,
+    keys: Arc<dyn chepi_port::keys::KeySource>,
+) -> ModelFactory {
+    let store = Arc::clone(store);
+    Arc::new(move |bot: &Bot| {
+        let connections = store
+            .list_connections()
+            .map_err(|error| strands::Error::other(error.to_string()))?;
+        let mut providers = ProviderModels::new(Arc::clone(&keys));
+        for connection in connections {
+            providers = providers.with_connection(connection);
+        }
+        providers.seam()(bot)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use chepi_core::domain::{Brain, BrainParams, ConnectionKind};

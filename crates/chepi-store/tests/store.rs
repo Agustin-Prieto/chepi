@@ -10,13 +10,14 @@ use chepi_core::domain::{
     Decision, PermissionPolicy, ProviderConnection, RuntimeKind, ToolBinding, Usage, Work,
     WorkStatus,
 };
+use chepi_core::guards;
 use chepi_core::ids::{
     BotId, CatervaId, ChatSessionId, ConnectionId, QuestionId, RoutineId, WorkId,
 };
 use chepi_core::routine::Routine;
 use chepi_store::repos::{
-    AuditRecord, BusEntry, MessageOrigin, MessageRecord, MessageRole, QuestionRecord, RunRecord,
-    UsageEntry, WorkRecord,
+    AuditRecord, BusDeliveryError, BusEntry, MessageOrigin, MessageRecord, MessageRole,
+    QuestionRecord, RunRecord, StartWorkError, UsageEntry, WorkRecord,
 };
 use chepi_store::{Store, StoreConfig};
 use serde_json::json;
@@ -1079,4 +1080,254 @@ fn a_busy_database_waits_for_the_write_lock_instead_of_failing_at_once() {
         "the busy handler must wait for the lock: {outcome:?}"
     );
     holder.execute("ROLLBACK", []).unwrap();
+}
+
+#[test]
+fn a_second_exclusive_start_for_a_running_bot_rolls_back_completely() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    store.put_bot(&engineer_bot("b1"), 1).unwrap();
+
+    // First start commits: work row, timeline row, chat row.
+    let first = Work {
+        id: WorkId::new("w1"),
+        bot: BotId::new("b1"),
+        status: WorkStatus::Running,
+    };
+    let chat_id = ChatSessionId::new("chat-b1");
+    let message = MessageRecord {
+        id: None,
+        bot: BotId::new("b1"),
+        chat: Some(chat_id.clone()),
+        origin: MessageOrigin::Chat,
+        work: Some(WorkId::new("w1")),
+        role: MessageRole::User,
+        text: "hi".to_string(),
+        usage: Default::default(),
+        at_secs: 100,
+    };
+    let chat = store
+        .start_work_exclusive(&first, Some(&chat_id), &message, 100)
+        .unwrap();
+    assert!(chat.is_some(), "a chat origin returns the session");
+    assert_eq!(store.list_works(None).unwrap().len(), 1);
+    assert_eq!(store.list_messages(None).unwrap().len(), 1);
+
+    // Second start for the same bot while the first is Running: rejected
+    // and fully rolled back — no work, no timeline row, no chat mutation.
+    let second = Work {
+        id: WorkId::new("w2"),
+        bot: BotId::new("b1"),
+        status: WorkStatus::Running,
+    };
+    let message_two = MessageRecord {
+        id: None,
+        bot: BotId::new("b1"),
+        chat: Some(chat_id.clone()),
+        origin: MessageOrigin::Chat,
+        work: Some(WorkId::new("w2")),
+        role: MessageRole::User,
+        text: "again".to_string(),
+        usage: Default::default(),
+        at_secs: 200,
+    };
+    let busy = store
+        .start_work_exclusive(&second, Some(&chat_id), &message_two, 200)
+        .expect_err("a bot with a running work cannot start another");
+    match busy {
+        StartWorkError::BotBusy(bot) => assert_eq!(bot, BotId::new("b1")),
+        other => panic!("expected BotBusy, got: {other}"),
+    }
+    assert_eq!(store.list_works(None).unwrap().len(), 1, "no second work");
+    assert_eq!(
+        store.list_messages(None).unwrap().len(),
+        1,
+        "the rejected start leaves no timeline row"
+    );
+    // The rejected start must not have reset the chat's turns.
+    let turns = store.get_chat(&chat_id).unwrap().unwrap().turns;
+    assert_eq!(turns, 0);
+
+    // A start for ANOTHER bot still goes through.
+    store.put_bot(&engineer_bot("b2"), 1).unwrap();
+    let third = Work {
+        id: WorkId::new("w3"),
+        bot: BotId::new("b2"),
+        status: WorkStatus::Running,
+    };
+    let message_three = MessageRecord {
+        id: None,
+        bot: BotId::new("b2"),
+        chat: None,
+        origin: MessageOrigin::Work,
+        work: Some(WorkId::new("w3")),
+        role: MessageRole::User,
+        text: "routine".to_string(),
+        usage: Default::default(),
+        at_secs: 300,
+    };
+    store
+        .start_work_exclusive(&third, None, &message_three, 300)
+        .unwrap();
+    assert_eq!(store.list_works(None).unwrap().len(), 2);
+}
+
+#[test]
+fn a_busy_target_rolls_the_bus_row_back() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    store.put_bot(&engineer_bot("a"), 1).unwrap();
+    store.put_bot(&engineer_bot("b"), 1).unwrap();
+    // The target already has a running work.
+    let running = Work {
+        id: WorkId::new("w-b"),
+        bot: BotId::new("b"),
+        status: WorkStatus::Running,
+    };
+    store.start_work(&running, 100).unwrap();
+
+    let work = Work {
+        id: WorkId::new("w2"),
+        bot: BotId::new("b"),
+        status: WorkStatus::Running,
+    };
+    let entry = BusEntry {
+        from_bot: BotId::new("a"),
+        to_bot: BotId::new("b"),
+        text: "hello".to_string(),
+        thread: "t1".to_string(),
+        depth: 1,
+        at_secs: 200,
+    };
+    let message = MessageRecord {
+        id: None,
+        bot: BotId::new("b"),
+        chat: None,
+        origin: MessageOrigin::Work,
+        work: Some(WorkId::new("w2")),
+        role: MessageRole::User,
+        text: "hello".to_string(),
+        usage: Default::default(),
+        at_secs: 200,
+    };
+    let error = store
+        .deliver_bus_message(
+            &work,
+            &entry,
+            &message,
+            &BotId::new("a"),
+            &BotId::new("b"),
+            200,
+        )
+        .expect_err("a busy target must refuse the delivery");
+    assert!(matches!(error, BusDeliveryError::Busy), "got: {error}");
+    // Rolled back completely: no bus row, no second work, no timeline row.
+    assert!(store.list_bus_messages(None).unwrap().is_empty());
+    assert_eq!(store.list_works(None).unwrap().len(), 1);
+    assert!(store.list_messages(None).unwrap().is_empty());
+}
+
+#[test]
+fn a_guard_denial_rolls_the_bus_row_back() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    store.put_bot(&engineer_bot("a"), 1).unwrap();
+    store.put_bot(&engineer_bot("b"), 1).unwrap();
+
+    let work = Work {
+        id: WorkId::new("w1"),
+        bot: BotId::new("b"),
+        status: WorkStatus::Running,
+    };
+    // Depth 3 hits the chain-depth limit (max 3).
+    let entry = BusEntry {
+        from_bot: BotId::new("a"),
+        to_bot: BotId::new("b"),
+        text: "too deep".to_string(),
+        thread: "t1".to_string(),
+        depth: 3,
+        at_secs: 100,
+    };
+    let message = MessageRecord {
+        id: None,
+        bot: BotId::new("b"),
+        chat: None,
+        origin: MessageOrigin::Work,
+        work: Some(WorkId::new("w1")),
+        role: MessageRole::User,
+        text: "too deep".to_string(),
+        usage: Default::default(),
+        at_secs: 100,
+    };
+    let error = store
+        .deliver_bus_message(
+            &work,
+            &entry,
+            &message,
+            &BotId::new("a"),
+            &BotId::new("b"),
+            100,
+        )
+        .expect_err("the chain-depth guard must refuse depth 3");
+    assert!(
+        matches!(
+            &error,
+            BusDeliveryError::Guard(guards::BusDenial::ChainDepth { depth: 3, .. })
+        ),
+        "got: {error}"
+    );
+    assert!(store.list_bus_messages(None).unwrap().is_empty());
+    assert!(store.list_works(None).unwrap().is_empty());
+    assert!(store.list_messages(None).unwrap().is_empty());
+}
+
+#[test]
+fn an_allowed_delivery_lands_the_bus_row_and_the_target_work() {
+    let scratch = Scratch::new();
+    let store = open(&scratch);
+    store.put_bot(&engineer_bot("a"), 1).unwrap();
+    store.put_bot(&engineer_bot("b"), 1).unwrap();
+
+    let work = Work {
+        id: WorkId::new("w1"),
+        bot: BotId::new("b"),
+        status: WorkStatus::Running,
+    };
+    let entry = BusEntry {
+        from_bot: BotId::new("a"),
+        to_bot: BotId::new("b"),
+        text: "hello".to_string(),
+        thread: "t1".to_string(),
+        depth: 1,
+        at_secs: 100,
+    };
+    let message = MessageRecord {
+        id: None,
+        bot: BotId::new("b"),
+        chat: None,
+        origin: MessageOrigin::Work,
+        work: Some(WorkId::new("w1")),
+        role: MessageRole::User,
+        text: "hello".to_string(),
+        usage: Default::default(),
+        at_secs: 100,
+    };
+    store
+        .deliver_bus_message(
+            &work,
+            &entry,
+            &message,
+            &BotId::new("a"),
+            &BotId::new("b"),
+            100,
+        )
+        .unwrap();
+    assert_eq!(store.list_bus_messages(None).unwrap().len(), 1);
+    assert_eq!(store.list_works(None).unwrap().len(), 1);
+    assert_eq!(store.list_messages(None).unwrap().len(), 1);
+    // The work's user row carries the delivered text.
+    assert_eq!(
+        store.first_work_message_text(&WorkId::new("w1")).unwrap(),
+        Some("hello".to_string())
+    );
 }

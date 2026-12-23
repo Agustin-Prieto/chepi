@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::StoreError;
 use crate::migrate;
@@ -104,4 +104,36 @@ impl Store {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         f(&guard)
     }
+
+    /// Runs `f` inside one `IMMEDIATE` transaction and commits: the write
+    /// lock is taken up front (a deferred read that upgrades mid-transaction
+    /// fails on WAL with SQLITE_BUSY_SNAPSHOT). The lock is held for the
+    /// whole closure: `f` must call the repo `*_on(conn, …)` helpers, never
+    /// the public repo methods (the mutex is not reentrant).
+    pub(crate) fn with_tx<T, E>(
+        &self,
+        f: impl FnOnce(&Transaction<'_>) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<rusqlite::Error>,
+    {
+        let mut guard: MutexGuard<'_, Connection> = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let value = f(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+}
+
+/// Connection-taking twins of the repo helpers, for use inside
+/// `Store::with_tx` closures. Each repo module exposes them as `pub(crate)
+/// fn …_on(conn: &Connection, …)`.
+///
+/// This module re-exports nothing by itself: see `repos::*`.
+pub(crate) mod tx_helpers {
+    // Marker module documenting the convention; the helpers live next to
+    // their public methods in `repos::*`.
 }

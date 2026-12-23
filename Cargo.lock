@@ -569,6 +569,7 @@ dependencies = [
  "chepi-core",
  "chepi-port",
  "chepi-runtime",
+ "chepi-store",
  "serde_json",
  "strands",
  "tokio",
@@ -584,6 +585,7 @@ version = "0.1.0"
 dependencies = [
  "chepi-core",
  "chepi-port",
+ "chepi-store",
  "futures",
  "serde_json",
  "strands",

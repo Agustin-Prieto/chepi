@@ -19,7 +19,7 @@ use chepi_runtime::{
     SessionPersistence, StrandsRuntime,
 };
 use chepi_store::repos::{
-    AuditRecord, MessageOrigin, MessageRecord, MessageRole, RunRecord, UsageEntry,
+    AuditRecord, MessageOrigin, MessageRecord, MessageRole, RunRecord, StartWorkError, UsageEntry,
 };
 use serde_json::json;
 
@@ -121,30 +121,17 @@ pub fn start_work_run(
             bot.id
         )));
     }
-    if state
-        .store
-        .running_works()?
-        .iter()
-        .any(|work| work.bot == bot.id)
-    {
-        return Err(ApiError::conflict(format!(
-            "bot \"{}\" already has a work running",
-            bot.id
-        )));
-    }
-
     let now = (state.clock)();
     let work = Work {
         id: state.next_work_id(),
         bot: bot.id.clone(),
         status: WorkStatus::Running,
     };
-    state.store.start_work(&work, now)?;
     // A chat shares the bot's persistent session («its mind», §5); a
     // routine decides its own Work (§5 "a routine fires") and does not
     // turn the conversation.
-    let chat = match &origin {
-        RunOrigin::Chat => Some(ensure_chat(&state.store, &bot.id, now)?),
+    let chat_id = match &origin {
+        RunOrigin::Chat => Some(ChatSessionId::new(format!("chat-{}", bot.id.as_str()))),
         // A routine decides its own Work (§5 "a routine fires") and a bus
         // message opens a Work on the target: neither turns the
         // conversation.
@@ -154,17 +141,31 @@ pub fn start_work_run(
     // their origin and the work that produced them). For a routine the
     // content is the routine's label — the task instruction sent to the
     // bot (e.g. "Morning briefing" makes the bot do its briefing).
-    state.store.append_message(&MessageRecord {
+    //
+    // One transaction (package 3 S2): the running check, the work row, the
+    // chat and this timeline row commit together, so two concurrent
+    // starts for one bot let exactly one through — the loser gets the
+    // conflict and leaves no partial rows behind.
+    let message = MessageRecord {
         id: None,
         bot: bot.id.clone(),
-        chat: chat.as_ref().map(|chat| chat.id.clone()),
+        chat: chat_id.clone(),
         origin: origin.message_origin(),
         work: Some(work.id.clone()),
         role: MessageRole::User,
         text: content.clone(),
         usage: Usage::default(),
         at_secs: now,
-    })?;
+    };
+    let chat = state
+        .store
+        .start_work_exclusive(&work, chat_id.as_ref(), &message, now)
+        .map_err(|error| match error {
+            StartWorkError::BotBusy(_) => {
+                ApiError::conflict(format!("bot \"{}\" already has a work running", bot.id))
+            }
+            StartWorkError::Other(error) => error.into(),
+        })?;
     state
         .store
         .append_transcript(&work.id, &json!({"type": "work.started", "at": now}), now)?;
@@ -178,11 +179,45 @@ pub fn start_work_run(
     );
 
     let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+    // What a panic-closed run needs to finalize (S5): the run task owns
+    // its own copies, so these clones exist only for the failure path.
+    let fail_state = Arc::clone(state);
     let state = Arc::clone(state);
     let run_bot = bot.clone();
     let run_work = work.clone();
+    let fail_bot = bot.clone();
+    let fail_work = work.clone();
+    let fail_origin = origin.clone();
     tokio::spawn(async move {
-        let outcome = run(state, run_bot, run_work, chat, content, origin).await;
+        // Panic isolation (package 3 S5): a panic inside the loop must not
+        // wedge the work `Running` until the next startup sweep — it
+        // becomes a failed run naming the panic.
+        let outcome = match tokio::task::spawn(async move {
+            run(state, run_bot, run_work, chat, content, origin).await
+        })
+        .await
+        {
+            Ok(outcome) => outcome,
+            Err(join_error) => {
+                let reason = match join_error.try_into_panic() {
+                    Ok(payload) => panic_message(&payload),
+                    Err(_) => "the run task was cancelled".to_string(),
+                };
+                // The loop never reached its own fail_run: close the run
+                // here so the work ends Failed and the bot is chattable.
+                let started = (fail_state.clock)();
+                fail_run(
+                    &fail_state,
+                    &fail_bot,
+                    &fail_work,
+                    started,
+                    Usage::default(),
+                    reason,
+                    fail_origin,
+                )
+                .await
+            }
+        };
         let _ = result_tx.send(outcome);
     });
     Ok(ChatStart {
@@ -190,6 +225,43 @@ pub fn start_work_run(
         work_id: work.id.clone(),
         result: result_rx,
     })
+}
+
+/// Spawns the run for a work that a transaction already persisted (the
+/// bus delivery composite): the work row, chat row (none here) and user
+/// timeline row exist; this only broadcasts the started events and
+/// spawns the loop. Failures here are unexpected (the transaction
+/// guaranteed the invariants) and are surfaced to the caller.
+pub fn start_work_run_detached(
+    state: &Arc<DaemonState>,
+    bot: Bot,
+    work: Work,
+    origin: RunOrigin,
+) -> Result<(), ApiError> {
+    state.hub.send(
+        "work.started",
+        work_payload(&origin, bot.id.as_str(), work.id.as_str()),
+    );
+    state.hub.send(
+        "bot.status",
+        json!({"id": bot.id.as_str(), "enabled": true, "status": "running"}),
+    );
+    let content = state
+        .store
+        .first_work_message_text(&work.id)?
+        .ok_or_else(|| ApiError::internal("the bus work has no user message"))?;
+    let (result_tx, _result_rx) = tokio::sync::oneshot::channel();
+    let state = Arc::clone(state);
+    let run_bot = bot.clone();
+    let run_work = work.clone();
+    tokio::spawn(async move {
+        let outcome = run(state, run_bot, run_work, None, content, origin).await;
+        if let Some(reason) = outcome.as_ref().err() {
+            tracing::error!("bus run failed: {reason}");
+        }
+        let _ = result_tx.send(outcome);
+    });
+    Ok(())
 }
 
 /// One full run: deps with sinks wired to the hub and the store, the
@@ -327,7 +399,7 @@ async fn run(
                 return;
             }
             state.decisions.lock().unwrap().insert(
-                id.clone(),
+                chepi_core::ids::QuestionId::new(id.clone()),
                 crate::state::PendingDecision {
                     work: work.clone(),
                     sender: sender.clone(),
@@ -435,19 +507,24 @@ async fn fail_run(
 ) -> Result<String, String> {
     let now = (state.clock)();
     let text = format!("Run failed: {reason}");
-    let _ = state.store.insert_run(&RunRecord {
-        id: None,
-        bot: bot.id.clone(),
-        work: Some(work.id.clone()),
-        usage,
-        started_at_secs: started,
-        finished_at_secs: Some(now),
-        origin: Some(origin.as_str().to_string()),
-        model: bot.brain.as_ref().map(|brain| brain.model.clone()),
-    });
-    let _ = state
-        .store
-        .set_work_status(&work.id, WorkStatus::Failed, now);
+    // One transaction (package 3 S3): the run row and the failed status
+    // commit together; a store failure is logged, not hidden.
+    if let Err(error) = state.store.fail_work_run(
+        &RunRecord {
+            id: None,
+            bot: bot.id.clone(),
+            work: Some(work.id.clone()),
+            usage,
+            started_at_secs: started,
+            finished_at_secs: Some(now),
+            origin: Some(origin.as_str().to_string()),
+            model: bot.brain.as_ref().map(|brain| brain.model.clone()),
+        },
+        work,
+        now,
+    ) {
+        tracing::error!("could not close the failed run: {error}");
+    }
     let _ = state.store.append_transcript(
         &work.id,
         &json!({"type": "work.finished", "status": "failed", "text": text, "at": now}),
@@ -485,42 +562,47 @@ async fn finish_run(
     let now = (state.clock)();
     // The per-call rows are already in the ledger (the events sink); the
     // run row carries the accumulated total (§7, S1).
-    let _ = state.store.insert_run(&RunRecord {
+    //
+    // One transaction (package 3 S3): the run row, the reply row, the
+    // chat turn and the done status commit together; observers never see
+    // a half-closed run.
+    let message = MessageRecord {
         id: None,
         bot: bot.id.clone(),
+        chat: chat.as_ref().map(|chat| chat.id.clone()),
+        origin: origin.message_origin(),
         work: Some(work.id.clone()),
+        role: MessageRole::Assistant,
+        text: result.clone(),
         usage,
-        started_at_secs: started,
-        finished_at_secs: Some(now),
-        origin: Some(origin.as_str().to_string()),
-        model: bot.brain.as_ref().map(|brain| brain.model.clone()),
-    });
-    let message_id = state
-        .store
-        .append_message(&MessageRecord {
-            id: None,
-            bot: bot.id.clone(),
-            chat: chat.as_ref().map(|chat| chat.id.clone()),
-            origin: origin.message_origin(),
-            work: Some(work.id.clone()),
-            role: MessageRole::Assistant,
-            text: result.clone(),
-            usage,
-            at_secs: now,
-        })
-        .map(|id| id.to_string())
-        .unwrap_or_else(|error| {
-            tracing::error!("could not append the reply row: {error}");
-            String::new()
-        });
+        at_secs: now,
+    };
     // Only a chat turns the bot's persistent session; a routine's own
     // Work does not (§5 "a routine fires": own session).
-    if let Some(chat) = chat {
-        let mut chat = chat.clone();
-        chat.turns += 1;
-        let _ = state.store.put_chat(&chat, now);
-    }
-    let _ = state.store.set_work_status(&work.id, WorkStatus::Done, now);
+    let turned_chat = chat.as_ref().map(|chat| {
+        let mut turned = chat.clone();
+        turned.turns += 1;
+        turned
+    });
+    let closed = state.store.finish_work_run(
+        &RunRecord {
+            id: None,
+            bot: bot.id.clone(),
+            work: Some(work.id.clone()),
+            usage,
+            started_at_secs: started,
+            finished_at_secs: Some(now),
+            origin: Some(origin.as_str().to_string()),
+            model: bot.brain.as_ref().map(|brain| brain.model.clone()),
+        },
+        &message,
+        turned_chat.as_ref(),
+        now,
+    );
+    let message_id = closed.map(|id| id.to_string()).unwrap_or_else(|error| {
+        tracing::error!("could not close the finished run: {error}");
+        String::new()
+    });
     let _ = state.store.append_transcript(
         &work.id,
         &json!({"type": "work.finished", "status": "done", "text": result, "at": now}),
@@ -637,7 +719,11 @@ pub fn answer_question(
     );
     // Remove first so a duplicate answer cannot send twice, then resume
     // the paused loop through its channel.
-    let resumed = state.decisions.lock().unwrap().remove(question_id);
+    let resumed = state
+        .decisions
+        .lock()
+        .unwrap()
+        .remove(&chepi_core::ids::QuestionId::new(question_id));
     if let Some(pending) = &resumed {
         let _ = pending.sender.send(decision);
     }
@@ -673,24 +759,6 @@ fn persist_tool_trust(
     Ok(())
 }
 
-/// The bot's chat session: one persistent conversation per bot, created
-/// on first use («its mind», §5).
-fn ensure_chat(store: &chepi_store::Store, bot: &BotId, now: u64) -> Result<ChatSession, ApiError> {
-    let id = ChatSessionId::new(format!("chat-{}", bot.as_str()));
-    match store.get_chat(&id)? {
-        Some(chat) => Ok(chat),
-        None => {
-            let chat = ChatSession {
-                id: id.clone(),
-                bot: bot.clone(),
-                turns: 0,
-            };
-            store.put_chat(&chat, now)?;
-            Ok(chat)
-        }
-    }
-}
-
 /// Writes the event to the transcript and the hub (the two consumers of
 /// every runtime event).
 fn persist_and_send(
@@ -713,5 +781,17 @@ fn persist_and_send(
 fn persist(state: &Arc<DaemonState>, work: &WorkId, now: u64, value: serde_json::Value) {
     if let Err(error) = state.store.append_transcript(work, &value, now) {
         tracing::error!("could not append to the transcript: {error}");
+    }
+}
+
+/// The error text for a run that panicked: the panic's message when it
+/// is a string or Display-able payload, else a generic marker.
+fn panic_message(payload: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(text) = payload.downcast_ref::<String>() {
+        format!("the run panicked: {text}")
+    } else if let Some(text) = payload.downcast_ref::<&str>() {
+        format!("the run panicked: {text}")
+    } else {
+        "the run panicked".to_string()
     }
 }

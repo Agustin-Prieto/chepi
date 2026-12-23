@@ -83,25 +83,22 @@ pub struct MessageRecord {
 impl Store {
     /// Appends a timeline row and returns its row id.
     pub fn append_message(&self, message: &MessageRecord) -> Result<i64, StoreError> {
+        self.with_conn(|conn| append_message_on(conn, message))
+    }
+
+    /// The text of the work's user row (the bus delivery's instruction).
+    pub fn first_work_message_text(&self, work: &WorkId) -> Result<Option<String>, StoreError> {
         self.with_conn(|conn| {
-            conn.execute(
-                "INSERT INTO messages (bot, chat, origin, work, role, text, \
-                                       usage_input, usage_output, usage_cost_micros, at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                rusqlite::params![
-                    message.bot.as_str(),
-                    message.chat.as_ref().map(ChatSessionId::as_str),
-                    message.origin.as_str(),
-                    message.work.as_ref().map(WorkId::as_str),
-                    message.role.as_str(),
-                    message.text,
-                    message.usage.input_tokens as i64,
-                    message.usage.output_tokens as i64,
-                    message.usage.cost_micros as i64,
-                    message.at_secs as i64,
-                ],
+            let mut stmt = conn.prepare_cached(
+                "SELECT text FROM messages WHERE work = ?1 AND role = 'user' ORDER BY id LIMIT 1",
             )?;
-            Ok(conn.last_insert_rowid())
+            let mut rows = stmt.query(params_from_iter([SqlValue::Text(
+                work.as_str().to_string(),
+            )]))?;
+            match rows.next()? {
+                Some(row) => Ok(Some(row.get(0)?)),
+                None => Ok(None),
+            }
         })
     }
 
@@ -149,4 +146,29 @@ fn message_from_row(row: &rusqlite::Row<'_>) -> Result<MessageRecord, StoreError
         },
         at_secs: row.get::<_, i64>(10)? as u64,
     })
+}
+
+/// The `append_message` statements on a caller-provided connection.
+pub(crate) fn append_message_on(
+    conn: &rusqlite::Connection,
+    message: &MessageRecord,
+) -> Result<i64, StoreError> {
+    conn.execute(
+        "INSERT INTO messages (bot, chat, origin, work, role, text, \
+                               usage_input, usage_output, usage_cost_micros, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        rusqlite::params![
+            message.bot.as_str(),
+            message.chat.as_ref().map(ChatSessionId::as_str),
+            message.origin.as_str(),
+            message.work.as_ref().map(WorkId::as_str),
+            message.role.as_str(),
+            message.text,
+            message.usage.input_tokens as i64,
+            message.usage.output_tokens as i64,
+            message.usage.cost_micros as i64,
+            message.at_secs as i64,
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
 }

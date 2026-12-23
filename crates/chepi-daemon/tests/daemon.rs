@@ -14,6 +14,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use futures::StreamExt;
+use futures::stream::BoxStream;
 use serde_json::{Value, json};
 use strands::models::Model;
 use strands::models::streaming::Usage as ModelUsage;
@@ -2603,4 +2604,78 @@ async fn the_rest_of_the_api_still_requires_the_token() {
     // unauthorized: the health route is the only unauthenticated one.
     let response = send(&h.app, request("GET", "/api/state", None, None)).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+// ── Panic isolation in the run task (package 3 S5) ──────────
+
+#[tokio::test]
+async fn a_panicking_model_fails_the_work_instead_of_wedging_the_bot() {
+    // A model seam whose stream panics mid-run: the spawned task must
+    // surface it as a failed run (work.finished failed + Failed status
+    // in the store), leaving the bot able to start a new run.
+    let panicking: ModelSeam = std::sync::Arc::new(|_bot| {
+        struct PanicModel;
+        impl strands::models::Model for PanicModel {
+            fn stream(
+                &self,
+                _request: strands::models::ModelRequest,
+            ) -> BoxStream<'static, strands::Result<strands::models::streaming::ModelStreamEvent>>
+            {
+                panic!("the model impl blew up");
+            }
+
+            fn get_config(&self) -> strands::models::BaseModelConfig {
+                Default::default()
+            }
+
+            fn update_config(
+                &self,
+                _config: strands::models::BaseModelConfig,
+            ) -> strands::Result<()> {
+                Ok(())
+            }
+        }
+        Ok(std::sync::Arc::new(PanicModel) as std::sync::Arc<dyn strands::models::Model>)
+    });
+    let h = Harness::new(panicking);
+    let id = create_bot(&h, "b1", json!({})).await;
+
+    let (status, body) = send_json(
+        &h.app,
+        "POST",
+        &format!("/api/bots/{id}/chat"),
+        Some(json!({"content": "hi"})),
+    )
+    .await;
+    // The HTTP response may be the panic-as-500 or an error result; the
+    // invariant that matters is the work's final state, checked below.
+    assert!(
+        status == StatusCode::INTERNAL_SERVER_ERROR
+            || status == StatusCode::OK
+            || status == StatusCode::CONFLICT,
+        "unexpected status {status}: {body}"
+    );
+
+    // The work must end Failed (not stuck Running): GET /api/works lists
+    // works with their status.
+    let eventually_failed = async {
+        loop {
+            let (_, works_json) = send_json(&h.app, "GET", "/api/works", None).await;
+            let works = works_json.as_array().cloned().unwrap_or_default();
+            if let Some(work) = works.first() {
+                let status = work["status"].as_str().unwrap_or_default().to_string();
+                if status == "failed" || status == "done" {
+                    break status;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    let final_status = tokio::time::timeout(std::time::Duration::from_secs(5), eventually_failed)
+        .await
+        .expect("the work must reach a terminal status promptly");
+    assert_eq!(
+        final_status, "failed",
+        "a panicking model must fail the work, not leave it running"
+    );
 }
