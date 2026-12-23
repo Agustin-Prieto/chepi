@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { PatchBotPayload } from '../lib/api';
 	import { fmtCadence, parseCadence } from '../lib/format';
+	import { TOOL_CATALOG } from '../lib/tools';
 	import { store } from '../lib/store.svelte';
 	import type { Bot, ToolPolicy, ToolRow } from '../lib/types';
 	import ModelPicker from './ModelPicker.svelte';
@@ -18,18 +19,10 @@
 	// Gentle's instruction limit, enforced client-side before save.
 	const INSTRUCTION_CAP = 8192;
 
-	// Client-side tool catalog (design §6). Bots created before this screen
-	// may carry no tool list on the wire, so the table seeds empty and rows
-	// are added explicitly.
-	const TOOL_CATALOG: { tool: string; desc: string }[] = [
-		{ tool: 'exec', desc: 'Run a command on the computer' },
-		{ tool: 'fs', desc: 'read, write, edit, glob, grep files' },
-		{ tool: 'http', desc: 'HTTP requests' },
-		{ tool: 'web_fetch', desc: 'Fetch a page through chepi, not the computer' },
-		{ tool: 'library', desc: "Read and write the bot's own notes" },
-		{ tool: 'ask_user', desc: 'Ask a question; suspends the loop until you answer' },
-		{ tool: 'send_to_bot', desc: "Message another bot in this bot's caterva" }
-	];
+	// The tool catalog matches the runtime registry exactly (lib/tools.ts,
+	// the single source for every surface that lists tools). Bots created
+	// before the settings screen may carry no tool list on the wire, so
+	// the table seeds empty and rows are added explicitly.
 	const POLICIES: ToolPolicy[] = ['auto', 'ask', 'deny'];
 
 	let name = $state('');
@@ -82,7 +75,10 @@
 	const instructionBytes = $derived(new TextEncoder().encode(instructions).length);
 	const overCap = $derived(instructionBytes > INSTRUCTION_CAP);
 	const askCount = $derived(tools.filter((t) => t.policy === 'ask').length);
-	const denyCount = $derived(tools.filter((t) => t.policy === 'deny').length);	const catalogLeft = $derived(TOOL_CATALOG.filter((t) => !tools.some((row) => row.tool === t.tool)));
+	const denyCount = $derived(tools.filter((t) => t.policy === 'deny').length);
+	const catalogLeft = $derived(
+		TOOL_CATALOG.filter((t) => !tools.some((row) => row.tool === t.tool))
+	);
 
 	// Brain travels as a pair (provider + model) — the daemon replaces it
 	// as a whole, so either change sends both.
